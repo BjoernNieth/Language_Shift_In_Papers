@@ -39,7 +39,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from language_shift.arxiv_source import DATA_DIR, fetch_paper, find_main_tex
+from language_shift.arxiv_source import DATA_DIR, fetch_paper
+from language_shift.flatten import find_main_tex
 from language_shift.latex_comments import remove_comments, remove_conditionals
 from language_shift.latex_macros import expand_macros, find_macros, remove_definitions
 from language_shift.latex_math import replace_math
@@ -66,7 +67,7 @@ def expand_all_macros(text: str) -> tuple[str, list, list]:
 
 
 def keep_body(text: str) -> tuple[str, list, list]:
-    m = re.search(r"\\begin\{document\}(.*?)(?:\\end\{document\}|$)", text, re.S)
+    m = re.search(r"\\begin\s*\{document\}(.*?)(?:\\end\s*\{document\}|$)", text, re.S)
     if m is None:
         return text, [], ["no \\begin{document}: kept the whole text"]
     return m[1], [{"preamble": text[: m.start()], "after_end": text[m.end():]}], []
@@ -91,8 +92,7 @@ STEPS = [
 
 
 def run(paper_dir: Path) -> list[Step]:
-    tex = sorted(p.relative_to(paper_dir) for p in paper_dir.rglob("*.tex"))
-    main, text, missing = find_main_tex(paper_dir, tex)
+    main, text, missing = find_main_tex(paper_dir)
     if main is None:
         raise ValueError(f"{paper_dir.name}: no main .tex file found")
     steps = [Step("flatten", text, [{"main": str(main)}], [f"not found: {n}" for n in missing])]

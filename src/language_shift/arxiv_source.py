@@ -1,9 +1,9 @@
 """Download the LaTeX source of one arXiv paper version and unpack it. Nothing else: choosing the
-main file and flattening are part of parsing (find_main_tex here, used by pipeline.py).
+main file and flattening are part of parsing (flatten.find_main_tex).
 
     from language_shift.arxiv_source import fetch_paper
     paper = fetch_paper("1701.03483")              # v1 by default
-    paper.kind, paper.tex_files, paper.documentclass_files
+    paper.kind, paper.tex_files, paper.main_files
 
 Layout on disk (all under data/, gitignored):
     data/sources/raw/<id>v1.<ext>        the file exactly as arXiv sent it
@@ -36,7 +36,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from language_shift.flatten import FlattenError, flatten, read_tex
+from language_shift.flatten import is_main, read_tex
 
 SOURCE_URL = "https://export.arxiv.org/src/{id}{version}"
 USER_AGENT = "arxiv-source-research/0.1"
@@ -64,6 +64,11 @@ class TemporaryError(Exception):
         self.retry_after = retry_after
 
 
+class CutOff(TemporaryError):
+    """The connection broke off mid-download (seen with large sources): retried like any temporary
+    error, but after the last try the paper is recorded as an error and the run goes on."""
+
+
 @dataclass
 class PaperSource:
     id: str
@@ -73,9 +78,9 @@ class PaperSource:
     dir: Path
     files: list[Path] = field(default_factory=list)  # all unpacked files, relative to dir
     tex_files: list[Path] = field(default_factory=list)  # *.tex, relative to dir
-    # .tex files with an uncommented \documentclass (or \documentstyle): main-file candidates.
-    # A paper with none is not counted as a LaTeX paper.
-    documentclass_files: list[Path] = field(default_factory=list)
+    # .tex files with an uncommented \documentclass (or \documentstyle) and \begin{document}
+    # (flatten.is_main). A paper with none is not a LaTeX paper (AMS-TeX and plain TeX have none).
+    main_files: list[Path] = field(default_factory=list)
 
 
 def safe_name(arxiv_id: str, version: str) -> str:
@@ -123,9 +128,15 @@ def download_source(arxiv_id: str, version: str = "v1", data_dir: Path = DATA_DI
     except urllib.error.HTTPError as e:
         if e.code in (404, 410):  # arXiv has no source for this version
             raise SourceNotAvailable(f"{arxiv_id}{version}: HTTP {e.code}") from e
+        # The author withheld the source: 403 with the page "Source Not Public" (e.g. cs/0608071v1)
+        if e.code == 403 and b"not publicly available" in e.read():
+            raise SourceNotAvailable(f"{arxiv_id}{version}: source not public") from e
         retry = e.headers.get("Retry-After") if e.headers else None
         raise TemporaryError(f"{arxiv_id}{version}: HTTP {e.code}",
                              float(retry) if retry and retry.isdigit() else None) from e
+    except http.client.IncompleteRead as e:
+        raise CutOff(f"{arxiv_id}{version}: cut off after {len(e.partial) / 1e6:.0f} MB "
+                     f"of {(len(e.partial) + (e.expected or 0)) / 1e6:.0f} MB") from e
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as e:
         raise TemporaryError(f"{arxiv_id}{version}: {type(e).__name__}: {e}") from e
     path = raw_dir / f"{name}.{_extension(headers, data)}"
@@ -177,50 +188,6 @@ def _looks_like_tex(data: bytes) -> bool:
     return bool(re.search(r"\\(documentclass|documentstyle|begin\{document\}|section|input)\b", head))
 
 
-# ------------------------------------------------------------------ main file
-_DOCCLASS = re.compile(r"^[^%\n]*\\document(class|style)\b", re.M)
-_BEGIN_DOC = re.compile(r"^[^%\n]*\\begin\{document\}", re.M)
-
-
-def _readme_toplevel(root: Path) -> Path | None:
-    """arXiv's new submission system writes 00README.json, naming the file the author marked
-    as "toplevel" (https://info.arxiv.org/help/00README.html). Returns it if it exists."""
-    readme = root / "00README.json"
-    if not readme.is_file():
-        return None
-    try:
-        sources = json.loads(readme.read_text(encoding="utf-8", errors="replace")).get("sources", [])
-    except (json.JSONDecodeError, AttributeError):
-        return None
-    for s in sources:
-        if isinstance(s, dict) and s.get("usage") == "toplevel" and s.get("filename"):
-            rel = Path(s["filename"])
-            if (root / rel).is_file():
-                return rel
-    return None
-
-
-def find_main_tex(root: Path, tex_files: list[Path]) -> tuple[Path | None, str, list[str]]:
-    """Returns (main file, its flattened text, include names not found).
-
-    The top-level file from 00README.json if there is one. Otherwise the .tex file with an
-    uncommented \\documentclass (or \\documentstyle) that has \\begin{document} and the longest
-    text *after flattening*: a short main.tex that only \\inputs its sections still beats a
-    standalone figure. Candidates that cannot be flattened (see flatten.FlattenError) are skipped."""
-    top = _readme_toplevel(root)
-    candidates = [top] if top else [rel for rel in tex_files if _DOCCLASS.search(read_tex(root / rel))]
-    best = None
-    for rel in candidates:
-        try:
-            text, missing = flatten(root, rel)
-        except FlattenError:
-            continue
-        score = (bool(_BEGIN_DOC.search(text)), len(text))
-        if best is None or score > best[0]:
-            best = (score, rel, text, missing)
-    return best[1:] if best else (None, "", [])
-
-
 # ------------------------------------------------------------------ exclusions
 EXCLUDED_FIELDS = ["id", "version", "reason", "date"]
 
@@ -267,4 +234,4 @@ def fetch_paper(arxiv_id: str, version: str = "v1", data_dir: Path = DATA_DIR) -
     tex = [p for p in files if p.suffix.lower() == ".tex"]
     return PaperSource(id=arxiv_id, version=version, kind=kind, raw_path=raw, dir=dest, files=files,
                        tex_files=tex,
-                       documentclass_files=[p for p in tex if _DOCCLASS.search(read_tex(dest / p))])
+                       main_files=[p for p in tex if is_main(read_tex(dest / p))])

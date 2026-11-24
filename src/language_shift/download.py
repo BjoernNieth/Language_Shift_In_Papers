@@ -11,7 +11,7 @@ from pathlib import Path
 
 import polars as pl
 
-from language_shift.arxiv_source import NotLatex, SourceNotAvailable, TemporaryError, fetch_paper
+from language_shift.arxiv_source import CutOff, NotLatex, SourceNotAvailable, TemporaryError, fetch_paper
 from language_shift.sample import CONFIG, ROOT, update_candidates
 
 RECORD = ROOT / "sample" / "papers.csv"
@@ -26,15 +26,17 @@ def try_paper(arxiv_id: str, fetch: Callable = fetch_paper,
         try:
             # Fetch the paper from ArXiv by the id
             paper = fetch(arxiv_id)
-            if paper.documentclass_files:
-                return "latex", " ".join(map(str, paper.documentclass_files))[:300]
+            if paper.main_files:
+                return "latex", " ".join(map(str, paper.main_files))[:300]
             return "no_tex", paper.kind
         except NotLatex:
             return "pdf_only", ""
         except SourceNotAvailable as e:
             return "no_source", str(e)
         except TemporaryError as e:
-            wait = e.retry_after or min(60 * 2 ** attempt, 1800)
+            if isinstance(e, CutOff) and attempt == MAX_TRIES - 1:
+                return "error", f"gave up after {MAX_TRIES} tries: {e}"
+            wait = e.retry_after or min(15 * 2 ** attempt, 600)  # 15 s, 30 s, ... 10 min: ~26 min
             print(f"  {e}; waiting {wait:.0f} s (try {attempt + 1}/{MAX_TRIES})", flush=True)
             sleep(wait)
         except Exception as e:  # a bug or an odd archive: record it, don't stop the night's run

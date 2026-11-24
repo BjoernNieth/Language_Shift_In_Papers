@@ -10,8 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from language_shift.arxiv_source import find_main_tex
-from language_shift.flatten import FlattenError, flatten
+from language_shift.flatten import FlattenError, OutsidePathError, find_main_tex, flatten
 
 FIX = Path(__file__).parent / "fixtures" / "flatten"
 
@@ -68,9 +67,11 @@ def test_paths_outside_the_paper_folder_are_refused(tmp_path):
     (tmp_path / "secret.tex").write_text("SECRET\n")
     paper = tmp_path / "paper"
     paper.mkdir()
-    (paper / "main.tex").write_text("\\input{../secret}\n")
-    with pytest.raises(FlattenError, match="outside"):
+    (paper / "main.tex").write_text("\\documentclass{article}\n\\begin{document}\n\\input{../secret}\n")
+    with pytest.raises(OutsidePathError):
         flatten(paper, Path("main.tex"))
+    with pytest.raises(OutsidePathError):  # not skipped like other candidates: the run stops
+        find_main_tex(paper)
 
 
 def test_no_temporary_file_is_left_behind():
@@ -80,8 +81,7 @@ def test_no_temporary_file_is_left_behind():
 
 # Choosing the main file ---------------------------------------------------------------------
 def main_of(case: str):
-    root = FIX / case
-    return find_main_tex(root, sorted(p.relative_to(root) for p in root.glob("*.tex")))
+    return find_main_tex(FIX / case)
 
 
 def test_main_choice_uses_flattened_length():
@@ -104,6 +104,26 @@ def test_wrapper_defined_inside_the_document_body(tmp_path):
     assert "INTRO" in text and missing == []
 
 
+def test_a_path_outside_that_does_not_exist_is_only_missing(tmp_path):
+    (tmp_path / "main.tex").write_text("\\include{../nowhere/defs}\nTEXT\n")
+    text, missing = flatten(tmp_path, Path("main.tex"))
+    assert "TEXT" in text and missing == ["../nowhere/defs.tex"]
+
+
 def test_dots_in_a_comment_are_not_a_path_outside(tmp_path):
     (tmp_path / "main.tex").write_text("%% Please do not use \\input{...} here\nTEXT\n")
     assert "TEXT" in flatten(tmp_path, Path("main.tex"))[0]
+
+
+def test_amstex_has_no_main_file_and_spaced_begin_document_is_one(tmp_path):
+    (tmp_path / "ams.tex").write_text("\\input amstex\n\\documentstyle{amsppt}\n\\document\nTEXT\n\\enddocument\n")
+    assert find_main_tex(tmp_path)[0] is None
+    (tmp_path / "main.tex").write_text("\\documentclass {article}\n\\begin {document}\nTEXT\n\\end {document}\n")
+    assert find_main_tex(tmp_path)[0] == Path("main.tex")
+
+
+def test_a_longer_supplement_does_not_beat_the_paper(tmp_path):
+    doc = "\\documentclass{article}\n\\begin{document}\n%s\n\\end{document}\n"
+    (tmp_path / "paper.tex").write_text(doc % "PAPER")
+    (tmp_path / "paper_SM.tex").write_text(doc % ("SUPPLEMENT " * 100))
+    assert find_main_tex(tmp_path)[0] == Path("paper.tex")

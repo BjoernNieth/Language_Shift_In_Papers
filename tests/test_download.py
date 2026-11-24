@@ -4,6 +4,8 @@
 """
 
 import csv
+import http.client
+import io
 import urllib.error
 from email.message import Message
 from types import SimpleNamespace
@@ -12,7 +14,7 @@ import polars as pl
 import pytest
 
 from language_shift import arxiv_source
-from language_shift.arxiv_source import NotLatex, SourceNotAvailable, TemporaryError
+from language_shift.arxiv_source import CutOff, NotLatex, SourceNotAvailable, TemporaryError
 from language_shift.download import MAX_TRIES, run, try_paper
 
 # two strata with 6 candidates each; ids name what the fake arXiv answers
@@ -36,7 +38,7 @@ class FakeArxiv:
             raise SourceNotAvailable(arxiv_id)
         if arxiv_id.startswith("bad"):
             raise ValueError("odd archive")
-        return SimpleNamespace(documentclass_files=["main.tex"], kind="tar")
+        return SimpleNamespace(main_files=["main.tex"], kind="tar")
 
 
 def record(path):
@@ -45,7 +47,7 @@ def record(path):
 
 
 def test_a_paper_without_documentclass_is_not_latex():
-    paper = SimpleNamespace(documentclass_files=[], kind="unknown")
+    paper = SimpleNamespace(main_files=[], kind="unknown")
     assert try_paper("x1", lambda i: paper) == ("no_tex", "unknown")
 
 
@@ -90,7 +92,7 @@ def test_raising_n_later_keeps_the_first_papers(tmp_path):
 
 def test_a_temporary_failure_retries_the_same_paper():
     answers = [TemporaryError("HTTP 503", retry_after=7), TemporaryError("timeout"),
-               SimpleNamespace(documentclass_files=["main.tex"], kind="tar")]
+               SimpleNamespace(main_files=["main.tex"], kind="tar")]
     waits = []
 
     def fetch(arxiv_id):
@@ -100,7 +102,7 @@ def test_a_temporary_failure_retries_the_same_paper():
         return a
 
     assert try_paper("x1", fetch, waits.append) == ("latex", "main.tex")
-    assert waits == [7, 120]  # the server's Retry-After, then the second backoff step
+    assert waits == [7, 30]  # the server's Retry-After, then the second backoff step
 
 
 def test_lasting_failures_stop_the_run_without_recording(tmp_path):
@@ -110,17 +112,37 @@ def test_lasting_failures_stop_the_run_without_recording(tmp_path):
     waits = []
     with pytest.raises(SystemExit):
         run(CANDIDATES, 3, tmp_path / "papers.csv", fetch=fetch, sleep=waits.append)
-    assert len(waits) == MAX_TRIES and max(waits) == 1800
+    assert len(waits) == MAX_TRIES and max(waits) == 600
     assert record(tmp_path / "papers.csv") == []
 
 
-@pytest.mark.parametrize("code, error", [(404, SourceNotAvailable), (410, SourceNotAvailable),
-                                         (503, TemporaryError), (429, TemporaryError)])
-def test_http_errors_are_sorted_into_permanent_and_temporary(tmp_path, monkeypatch, code, error):
+def test_a_file_that_keeps_breaking_off_is_recorded_as_error_and_skipped():
+    def fetch(arxiv_id):
+        raise CutOff("x1v1: cut off after 20 MB of 94 MB")
+
+    waits = []
+    status, detail = try_paper("x1", fetch, waits.append)
+    assert status == "error" and "cut off" in detail and len(waits) == MAX_TRIES - 1
+
+
+def test_incomplete_read_becomes_cut_off(tmp_path, monkeypatch):
+    def get(url):
+        raise http.client.IncompleteRead(b"x" * 2_000_000, 8_000_000)
+
+    monkeypatch.setattr(arxiv_source, "_get", get)
+    with pytest.raises(CutOff, match="2 MB of 10 MB"):
+        arxiv_source.download_source("x1", data_dir=tmp_path)
+
+
+@pytest.mark.parametrize("code, body, error", [
+    (404, b"", SourceNotAvailable), (410, b"", SourceNotAvailable),
+    (403, b"the source for cs/0608071v1 is not publicly available", SourceNotAvailable),
+    (403, b"Access denied", TemporaryError), (503, b"", TemporaryError), (429, b"", TemporaryError)])
+def test_http_errors_are_sorted_into_permanent_and_temporary(tmp_path, monkeypatch, code, body, error):
     def get(url):
         headers = Message()
         headers["Retry-After"] = "30"
-        raise urllib.error.HTTPError(url, code, "x", headers, None)
+        raise urllib.error.HTTPError(url, code, "x", headers, io.BytesIO(body))
 
     monkeypatch.setattr(arxiv_source, "_get", get)
     with pytest.raises(error) as e:

@@ -28,10 +28,12 @@ output from disk, is resumable, and skips work already done.
 2. **Download:** LaTeX sources of **v1 only** (later versions may be LLM-edited). From `export.arxiv.org`, one
    request per second (arXiv's bulk-data guidance; OAI-PMH metadata keeps the API's 3 seconds), a single
    connection, a descriptive User-Agent without personal data. `uv run python -m language_shift.download` only
-   downloads and unpacks (a LaTeX paper = a .tex file with `\documentclass`; main file and flattening belong to
+   downloads and unpacks (a LaTeX paper = a .tex file with `\documentclass` and `\begin{document}`, so AMS-TeX and plain TeX
+   are excluded, since 2026-11-24; main file and flattening belong to
    parsing). It takes the candidates in rank order until n LaTeX papers per field-year and appends each one tried
    to `sample/papers.csv`; restarts continue from there. Temporary errors retry the same paper with growing
-   pauses (never a tight loop); PDF-only, missing sources and unparsable archives move on to the next candidate.
+   pauses (15 s up to 10 min, 8 tries, then the run stops; a download that keeps breaking off
+   midway is recorded as `error` instead and the run goes on); PDF-only, missing sources and unparsable archives move on to the next candidate.
 3. **Parse:** LaTeX → plain prose (drop math, citations, floats); extract TikZ blocks, math environments and
    `%` comments separately. Keep the parser deterministic and test it on a handful of real sources.
    Steps are listed in `src/language_shift/pipeline.py` (`STEPS`); `uv run python -m language_shift.pipeline <id>v1`
