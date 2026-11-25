@@ -26,6 +26,15 @@ Amro's master project (2026) was a pilot on this question (Biber features + MMD 
     kept; front matter (title, authors, affiliations, keywords) and headings are dropped; footnotes go
     into the text as a paragraph after the one they belong to. Prose is cut into consecutive windows of
     whole sentences (>400 words, cap 440, as in the EMNLP 2026 paper); a last shorter window is dropped.
+    Revised 2026-11-25: windows of whole sentences with at least 500 real words (placeholders not
+    counted), cut hard at 550; a last shorter window is dropped; a paper's features are the mean over its
+    windows. Placeholders (MATHEXPR, CITEREF, XREF) stay in the text so spaCy parses the sentence (cutting
+    math turns "we show that $x$ converges" into a determiner "that" and loses the that-clause, f_21),
+    but they count nowhere: pybiber runs with normalize=False; f_16_other_nouns minus the placeholders
+    tagged NOUN/PROPN; rates per 1000 tokens with doc_total minus the placeholders; f_43 (TTR) and f_44
+    (mean word length) computed without them. Writing math out as text was rejected (many symbol tokens,
+    depends on notation style). Measured on 150 papers: MATHEXPR is a median 7.4% of words (max 24%),
+    CITEREF 0.7%, XREF 0.9%, so uncorrected they would tie the register features to math density.
   - TikZ: prevalence and count, TikZ vs. `\includegraphics`, code length; second stage: style features (comments, `\tikzset`/`every node/.style`, libraries, coordinate precision).
   - Math: environment and macro counts per 1k tokens.
 - **Analysis:**

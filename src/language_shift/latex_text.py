@@ -22,6 +22,7 @@ from pylatexenc.latex2text import LatexNodes2Text, MacroTextSpec, get_default_la
 from pylatexenc.macrospec import MacroSpec
 
 from language_shift.latex_macros import _group_end, _skip_ws
+from language_shift.latex_comments import APPENDIX
 from language_shift.latex_math import MATH_TOKEN
 
 FRONT_MATTER = [
@@ -101,7 +102,7 @@ def _cut(text: str, spans) -> tuple[str, list[str]]:
 
 # ------------------------------------------------------------------ steps
 def drop_appendix(text: str) -> tuple[str, list, list]:
-    m = re.search(r"\\appendix(?![a-zA-Z@])|\\begin\{appendix|\\begin\{appendices\}", text)
+    m = APPENDIX.search(text)
     if m is None:
         return text, [], []
     return text[:m.start()], [text[m.start():]], []

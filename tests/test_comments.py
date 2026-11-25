@@ -34,3 +34,16 @@ def test_hide_macro_works_when_conditionals_run_after_macros():
     text, hidden, _ = remove_conditionals(text)
     assert "secret" not in text
     assert [c.text for c in hidden] == [" secret"]
+
+
+def test_each_comment_knows_its_part_of_the_document():
+    text = ("\\documentclass{article} % pre\n\\begin{document} % body1\nText % body2\n"
+            "\\begin{verbatim}\nx = 1 % code, not a comment\n\\end{verbatim}\n"
+            "\\appendix % app\n\\end{document}\n% after\n")
+    out, comments, _ = remove_comments(text)
+    assert [(c.text, c.part) for c in comments] == [
+        (" pre", "preamble"), (" body1", "body"), (" body2", "body"), (" app", "appendix"),
+        (" after", "after_end")]
+    assert "x = 1 % code, not a comment" in out
+    _, hidden, _ = remove_conditionals("A \\iffalse x\\fi B \\appendix C \\iffalse y\\fi")
+    assert [(c.text, c.part) for c in hidden] == [(" x", "body"), (" y", "appendix")]

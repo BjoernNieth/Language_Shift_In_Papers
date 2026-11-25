@@ -43,7 +43,7 @@ output from disk, is resumable, and skips work already done.
 4. **Features:** Biber features on fixed-length prose chunks, TikZ prevalence/counts/style, math macro and
    environment counts per 1k tokens. Biber code from the EMNLP 2026 paper:
    `github.com/BjoernNieth/Register_Aware_LLMs` (`scripts/02_get_biber_features.py`, `scripts/01_prepare_data.py`
-   for the 400-word windows). It used `pybiber==0.2.0` + spaCy `en_core_web_trf`, re-creating `CorpusProcessor`
+   for the windows; here at least 500 real words, see the research plan, 2026-11-25). It used `pybiber==0.2.0` + spaCy `en_core_web_trf`, re-creating `CorpusProcessor`
    per batch to avoid an inflated `f_23_wh_clause`. This study uses the newest pybiber (0.3.1+); numbers need
    not match the EMNLP paper (0.3.1 changed `f_13` and the default of `f_19`). Keep the `f_23` sanity check.
 5. **Analysis:** MMD between years and against the pre-2022 reference, normalised by a permutation chance
