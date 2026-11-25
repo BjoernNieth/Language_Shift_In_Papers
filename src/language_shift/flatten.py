@@ -1,24 +1,3 @@
-"""Find the main file of a LaTeX project and flatten it into one file with latexpand (TeX Live),
-keeping `%` comments.
-
-    main, text, missing = find_main_tex(root)   # or: text, missing = flatten(root, Path("main.tex"))
-
-Main file: among the files with an uncommented \\documentclass (or \\documentstyle) and
-\\begin{document}, the one 00README.json marks as toplevel, else the longest after flattening, where files named
-as supplements (main_SM.tex, supp.tex, rebuttal.tex) only count if nothing else is left.
-Candidates latexpand cannot flatten are skipped. AMS-TeX
-(\\documentstyle{amsppt}) and plain TeX have no \\begin{document}, so they have no main file.
-
-Steps:
-1. Stop the run (OutsidePathError) if any file \\inputs a path outside the paper folder that exists
-   (latexpand would read it). One that does not exist is only reported as missing.
-2. Expand the author's \\input wrappers, e.g. \\newcommand{\\sec}[1]{\\input{sections/#1}}, in the
-   main file. latexpand does not see through them.
-3. Run latexpand. It inlines \\input, \\include and \\import, skips commented-out ones and honours
-   \\endinput. It does not handle \\subfile; those stay as they are.
-All other macros are expanded later, on the flat text (latex_macros.expand_document).
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,9 +10,11 @@ from language_shift.latex_macros import expand_macros, find_macros, remove_defin
 TIMEOUT = 60  # seconds; latexpand recurses forever on a file that inputs itself
 
 _INCLUDES_A_FILE = re.compile(r"\\(?:input|include|subfile)(?![a-zA-Z@])")
-# The path in an uncommented \input{/abs/path} or \input{../x} (also \include, \import, \subimport)
+# An uncommented \input{/abs/path} or \input{../x} (also \include), or \import{../dir/}{file} (also
+# \subimport): groups command, path, and the file of \import/\subimport
 _OUTSIDE = re.compile(
-    r"(?m)^[^%\n]*\\(?:input|include|import|subimport)\*?\s*\{\s*((?:/|(?:[^{}]*/)?\.\./)[^{}]*)\}")
+    r"(?m)^[^%\n]*\\(input|include|import|subimport)\*?\s*\{\s*((?:/|(?:[^{}]*/)?\.\./)[^{}]*)\}"
+    r"(?:\s*\{([^{}]*)\})?")
 _NOT_FOUND = re.compile(r"Could not find file \[(.*)\]")
 _DOCCLASS = re.compile(r"^[^%\n]*\\document(?:class|style)\b", re.M)
 _BEGIN_DOC = re.compile(r"^[^%\n]*\\begin\s*\{document\}", re.M)
@@ -80,17 +61,27 @@ def is_main(text: str) -> bool:
 def flatten(root: Path, main: Path) -> tuple[str, list[str]]:
     """Returns the flat text of root/main and the include names latexpand could not find."""
     for f in tex_files(root):
-        for path in _OUTSIDE.findall(read_tex(f)):
-            target = (root / main).parent / path.strip()
-            if target.exists() or target.with_name(target.name + ".tex").exists():
+        # Check that no import references a file outside the paper folder which exists
+        for command, path, file in _OUTSIDE.findall(read_tex(f)):
+            # \subimport paths are relative to the file that contains it, all others to the main file
+            base = f.parent if command == "subimport" else (root / main).parent
+            if command not in ("import", "subimport"):
+                file = ""
+            target = (base / path.strip() / file.strip()).resolve()
+            # ../preamble from figures/fig.tex can still be inside the paper folder: that is fine
+            if root.resolve() in target.parents:
+                continue
+            # If such a file exists stop the program
+            if target.is_file() or target.with_name(target.name + ".tex").is_file():
                 raise OutsidePathError(f"{f}: includes {path}, which exists outside the paper folder")
 
-    # latexpand reads only files, so the prepared main file goes next to the original, in the
-    # original's encoding (included files may share it).
+    # Read the main file 
     data = (root / main).read_bytes()
+    # Create a flattened version of the main file
     prepared = (root / main).with_name(".flatten-main.tex")
     prepared.write_bytes(expand_input_wrappers(decode(data)).encode(encoding(data)))
     try:
+        # Call latexpand to flatten the main file into a single file
         r = subprocess.run(["latexpand", "--keep-comments", prepared.name], cwd=prepared.parent,
                            capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -99,14 +90,17 @@ def flatten(root: Path, main: Path) -> tuple[str, list[str]]:
         prepared.unlink()
     if r.returncode != 0:
         raise FlattenError(f"latexpand failed: {decode(r.stderr).strip()}")
+    # Catch all errors where latexpand could not find a file
     missing = [n for n in _NOT_FOUND.findall(decode(r.stderr)) if "#" not in n]  # "#": inside a macro
     return decode(r.stdout), missing
 
 
 def expand_input_wrappers(text: str) -> str:
-    """Replaces calls of macros that \\input a file by that \\input, and drops their definitions."""
+    """ Replace all macro definitions which include a file """
     macros, _ = find_macros(text)
+    # Get all macros which have an input call
     wrappers = {name: m for name, m in macros.items() if _INCLUDES_A_FILE.search(m.body)}
+    # Expand all macros which include a file and remove their definitions
     return expand_macros(remove_definitions(text, wrappers), wrappers)
 
 

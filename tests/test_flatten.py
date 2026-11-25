@@ -127,3 +127,24 @@ def test_a_longer_supplement_does_not_beat_the_paper(tmp_path):
     (tmp_path / "paper.tex").write_text(doc % "PAPER")
     (tmp_path / "paper_SM.tex").write_text(doc % ("SUPPLEMENT " * 100))
     assert find_main_tex(tmp_path)[0] == Path("paper.tex")
+
+
+
+def test_dotdot_that_stays_inside_the_paper_folder_is_fine(tmp_path):
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "preamble.tex").write_text("PREAMBLE\n")
+    (tmp_path / "figures" / "fig.tex").write_text(
+        "\\documentclass{standalone}\n\\input{../preamble}\n\\begin{document}\nFIG\n\\end{document}\n")
+    assert "PREAMBLE" in flatten(tmp_path, Path("figures/fig.tex"))[0]
+
+
+
+def test_import_checks_the_file_not_the_folder(tmp_path):
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    (paper / "main.tex").write_text("\\subimport{../}{nothere.tex}\nTEXT\n")
+    assert "TEXT" in flatten(paper, Path("main.tex"))[0]  # ../ exists, but ../nothere.tex does not
+    (tmp_path / "there.tex").write_text("SECRET\n")
+    (paper / "main.tex").write_text("\\subimport{../}{there.tex}\nTEXT\n")
+    with pytest.raises(OutsidePathError):
+        flatten(paper, Path("main.tex"))

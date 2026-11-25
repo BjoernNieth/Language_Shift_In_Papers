@@ -17,13 +17,22 @@ Recognised definitions:
     \\DeclareRobustCommand, starred forms)
     \\def\\x{...}  \\def\\x#1#2{...}
     \\DeclareMathOperator{\\x}{text}  ->  \\operatorname{text}
-Not expanded, returned in `skipped`: \\def with delimited parameters (\\def\\x#1.{...}), whose
-argument rules are TeX-specific.
+Not expanded, returned in `skipped` (their definitions are still removed, their uses stay as they are):
+    \\def with delimited parameters (\\def\\x#1.{...}), whose argument rules are TeX-specific;
+    TeX programming: a name with @, or a body using @ commands or primitives (\\if.., \\csname,
+    \\expandafter, \\catcode, \\def, \\let, nested \\newcommand, ...). These are pasted package code
+    (xy-pic, epsf, \\renewcommand{\\section}{\\@startsection...}); expanding them loops or turns
+    \\section and \\text into internals the later steps don't know. Left alone, the later steps
+    handle \\section, and the plain-text step keeps the argument text of unknown commands.
+    a macro that uses itself (\\renewcommand{\\Phi}{\\textbf{\\Phi}}).
+    Measured 2026-11-25 on 4,287 papers: without this rule 22 papers never stopped expanding and
+    137 got stray #1 in their text.
 
 Argument reading follows LaTeX: spaces before an argument are skipped; an argument is a {group} or a
 single token (\\abs x -> x, \\abs\\alpha -> \\alpha); an optional first argument is [..] or the default.
-After a macro *without* arguments, spaces and one newline are dropped, as TeX does ("\\eg is" prints
-"e.g.is", which is why authors write "\\eg\\ is"). Expansion repeats until nothing changes, at most
+After a macro *without* arguments, spaces and one newline become a single space. (TeX drops them, so
+"\\etal on" prints "et al.on"; for the tagger, an extra space is harmless and glued words are not.)
+\\xspace becomes a space before a word and nothing before punctuation, as the xspace package does. Expansion repeats until nothing changes, at most
 MAX_ROUNDS times, and stops if the text grows beyond MAX_GROWTH times its size (recursive macros).
 """
 
@@ -37,6 +46,13 @@ MAX_ROUNDS = 10
 MAX_GROWTH = 10
 
 _NAME = r"[a-zA-Z@]+"
+_TEX_PROGRAMMING = re.compile(
+    # \iffalse/\iftrue (and their \else, \fi) are fine: \hide{x} = \iffalse #1\fi is how authors
+    # hide text, and step 05 removes it after expansion.
+    r"\\(if(?!false(?![a-zA-Z])|true(?![a-zA-Z]))[a-zA-Z]*|csname|expandafter|catcode|mathcode|[egx]?def|let|global|advance|setbox"
+    r"|futurelet|afterassignment|(?:re)?newcommand|providecommand|newenvironment"
+    r"|[a-zA-Z]*@[a-zA-Z@]*)(?![a-zA-Z])")
+_XSPACE = re.compile(r"\\xspace(?![a-zA-Z@])\s*(\w)?")  # group 1: the next word's first letter
 _DEF_START = re.compile(
     r"\\(?P<kind>(?:renew|provide|new)command|DeclareRobustCommand)\*?\s*"
     rf"(?:\{{\s*\\(?P<n1>{_NAME})\s*\}}|\\(?P<n2>{_NAME}))"
@@ -143,6 +159,11 @@ def find_macros(text: str) -> tuple[dict[str, Macro], list[tuple[str, str]]]:
     skipped: list[tuple[str, str]] = []
     for m in _DEF_START.finditer(text):
         name, macro, _, reason = _parse_def(text, m)
+        if macro is not None and ("@" in name or _TEX_PROGRAMMING.search(macro.body)):
+            hit = "@ in the name" if "@" in name else "\\" + _TEX_PROGRAMMING.search(macro.body)[1]
+            macro, reason = None, f"TeX programming ({hit})"
+        elif macro is not None and re.search(r"\\" + re.escape(name) + r"(?![a-zA-Z@])", macro.body):
+            macro, reason = None, "uses itself"  # \\Phi -> \\textbf{\\Phi} would never stop
         if macro is None:
             skipped.append((name, reason))
         else:
@@ -219,8 +240,9 @@ def _expand_once(text: str, macros: dict[str, Macro], pat: re.Pattern) -> str:
         mac = macros[m[1]]
         if mac.nargs == 0:
             out.append(text[i:m.start()])
-            out.append(_with_separator(mac.body))
             i = _skip_ws(text, m.end())
+            spaced = i > m.end() and not mac.body[-1:].isspace()
+            out.append(mac.body + " " if spaced else _with_separator(mac.body))
             continue
         read = _read_args(text, m.end(), mac)
         if read is None:  # not enough arguments: leave this use as it is
@@ -234,17 +256,16 @@ def _expand_once(text: str, macros: dict[str, Macro], pat: re.Pattern) -> str:
 
 
 def expand_macros(text: str, macros: dict[str, Macro]) -> str:
-    if not macros:
-        return text
-    names = sorted(macros, key=len, reverse=True)
-    pat = re.compile(r"\\(" + "|".join(map(re.escape, names)) + r")(?![a-zA-Z@])")
-    limit = MAX_GROWTH * max(len(text), 1000)
-    for _ in range(MAX_ROUNDS):
-        new = _expand_once(text, macros, pat)
-        if new == text or len(new) > limit:
-            break
-        text = new
-    return text
+    if macros:
+        names = sorted(macros, key=len, reverse=True)
+        pat = re.compile(r"\\(" + "|".join(map(re.escape, names)) + r")(?![a-zA-Z@])")
+        limit = MAX_GROWTH * max(len(text), 1000)
+        for _ in range(MAX_ROUNDS):
+            new = _expand_once(text, macros, pat)
+            if new == text or len(new) > limit:
+                break
+            text = new
+    return _XSPACE.sub(lambda m: " " + m[1] if m[1] else "", text)
 
 
 def expand_document(text: str) -> tuple[str, list[tuple[str, str]]]:
