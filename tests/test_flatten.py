@@ -148,3 +148,12 @@ def test_import_checks_the_file_not_the_folder(tmp_path):
     (paper / "main.tex").write_text("\\subimport{../}{there.tex}\nTEXT\n")
     with pytest.raises(OutsidePathError):
         flatten(paper, Path("main.tex"))
+
+
+def test_a_macro_in_the_include_path_is_expanded(tmp_path):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "intro.tex").write_text("INTRO\n")
+    (tmp_path / "main.tex").write_text(
+        "\\newcommand{\\folder}{./s}\n\\begin{document}\n\\input{\\folder/intro}\n\\end{document}\n")
+    text, missing = flatten(tmp_path, Path("main.tex"))
+    assert "INTRO" in text and missing == []

@@ -3,7 +3,7 @@ text -> (text, removed, problems), like the other steps in pipeline.STEPS.
 
     drop_appendix      cut at \\appendix (or \\begin{appendices})
     drop_front_matter  \\title, \\author, affiliations, keywords, ...; the abstract stays
-    extract_tikz       tikzpicture blocks out (kept for the TikZ features)
+    extract_tikz       tikzpicture blocks and inline \\tikz out (kept for the TikZ features)
     drop_floats        figures, tables, algorithms, code listings, \\caption, \\includegraphics
     drop_layout        \\vspace{..}, \\pagestyle{..}, \\vskip 0.5cm and other setup commands
     drop_headings      \\section{...} and the like, with their title
@@ -115,8 +115,21 @@ def drop_front_matter(text: str) -> tuple[str, list, list]:
 
 
 def extract_tikz(text: str) -> tuple[str, list, list]:
+    """tikzpicture blocks, then inline \\tikz[opts]{...} or \\tikz[opts] ... ; (removed in that order)."""
     text, blocks = _cut(text, _env_spans(text, ["tikzpicture"]))
-    return text, blocks, []
+    text, inline = _cut(text, _inline_tikz_spans(text))
+    return text, blocks + inline, []
+
+
+def _inline_tikz_spans(text: str):
+    for m in re.finditer(r"\\tikz(?![a-zA-Z@])", text):
+        j = _skip_ws(text, m.end())
+        if j < len(text) and text[j] == "[" and (e := _group_end(text, j, "[")) > 0:
+            j = _skip_ws(text, e)
+        if j < len(text) and text[j] == "{" and (e := _group_end(text, j, "{")) > 0:
+            yield m.start(), e
+        elif (e := text.find(";", j)) >= 0 and "\n\n" not in text[j:e]:
+            yield m.start(), e + 1
 
 
 def drop_floats(text: str) -> tuple[str, list, list]:

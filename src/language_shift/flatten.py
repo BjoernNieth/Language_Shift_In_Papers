@@ -10,6 +10,7 @@ from language_shift.latex_macros import expand_macros, find_macros, remove_defin
 TIMEOUT = 60  # seconds; latexpand recurses forever on a file that inputs itself
 
 _INCLUDES_A_FILE = re.compile(r"\\(?:input|include|subfile)(?![a-zA-Z@])")
+_INCLUDE_ARG = re.compile(r"\\(?:input|include|subfile)\s*\{([^{}]*)\}")  # the path of an include
 # An uncommented \input{/abs/path} or \input{../x} (also \include), or \import{../dir/}{file} (also
 # \subimport): groups command, path, and the file of \import/\subimport
 _OUTSIDE = re.compile(
@@ -96,10 +97,13 @@ def flatten(root: Path, main: Path) -> tuple[str, list[str]]:
 
 
 def expand_input_wrappers(text: str) -> str:
-    """ Replace all macro definitions which include a file """
+    """ Replace all macro definitions which include a file, and macros used in an include path
+    (\\input{\\folder/intro}): latexpand would skip that include without a warning """
     macros, _ = find_macros(text)
+    in_paths = {name for arg in _INCLUDE_ARG.findall(text) for name in re.findall(r"\\([a-zA-Z]+)", arg)}
     # Get all macros which have an input call
-    wrappers = {name: m for name, m in macros.items() if _INCLUDES_A_FILE.search(m.body)}
+    wrappers = {name: m for name, m in macros.items()
+                if _INCLUDES_A_FILE.search(m.body) or (name in in_paths and m.nargs == 0)}
     # Expand all macros which include a file and remove their definitions
     return expand_macros(remove_definitions(text, wrappers), wrappers)
 

@@ -37,6 +37,9 @@ Amro's master project (2026) was a pilot on this question (Biber features + MMD 
     CITEREF 0.7%, XREF 0.9%, so uncorrected they would tie the register features to math density.
   - TikZ: prevalence and count, TikZ vs. `\includegraphics`, code length; second stage: style features (comments, `\tikzset`/`every node/.style`, libraries, coordinate precision).
   - Math: environment and macro counts per 1k tokens.
+  - All features (prose, comments, TikZ, math) come from the body, `\begin{document}` to `\appendix`; the appendix is
+    never used (2026-11-26). Math is counted with floats and front matter (tables, algorithms and titles have math),
+    without TikZ; author macros are counted before expansion. Counts are normalised by the prose words.
 - **Analysis:**
   - MMD between consecutive years and against a pre-2022 reference, normalised by a permutation chance distribution, as in the Biber paper.
   - TikZ: interrupted time series (trend 2018–2022 vs. 2023–2026) per field.

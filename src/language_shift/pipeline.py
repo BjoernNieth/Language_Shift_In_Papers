@@ -2,7 +2,8 @@
 
     uv run python -m language_shift.pipeline 2508.04926v1 [more ids]
 
-prints one line per step and writes every intermediate text to data/trace/<id>/:
+prints one line per step and writes every intermediate text to data/trace/<id>/ (to parse all papers
+and save prose, comments, TikZ, math and the counts, use language_shift.parse):
     01_flatten.tex       the main file with all \\input inlined (flatten.py)
     02_comments.tex      % comments and comment environments removed
     03_macros.tex        the author's macros expanded, their definitions removed
@@ -18,8 +19,7 @@ prints one line per step and writes every intermediate text to data/trace/<id>/:
     13_headings.tex      \\section{...} etc. removed with their titles
     14_footnotes.tex     each footnote moved to its own paragraph after the one it was in
     15_plain_text.tex    plain text (pylatexenc), one paragraph per block: this goes to the tagger
-The paper's comments (steps 02 and 05, each with its part: preamble, body, appendix, after_end) go
-to data/comments/<id>.jsonl. Next to each NN_<step>.tex is what the step took out (NN_<step>.removed.jsonl) and its problems
+Next to each NN_<step>.tex is what the step took out (NN_<step>.removed.jsonl) and its problems
 (NN_<step>.problems.jsonl). `diff 02_comments.tex 03_macros.tex` shows exactly what one step did.
 
 The last step's text goes to the tagger (tag.py).
@@ -51,7 +51,7 @@ from language_shift.latex_text import (drop_appendix, drop_floats, drop_front_ma
 
 TRACE_DIR = DATA_DIR.parent / "trace"
 PROSE_DIR = DATA_DIR.parent / "prose"  # <id>.txt: the final text of each paper, input of tag.py
-COMMENTS_DIR = DATA_DIR.parent / "comments"  # <id>.jsonl: its comments (steps 02 and 05) with their part
+COMMENTS_DIR = DATA_DIR.parent / "comments"  # <id>.jsonl: its comments (steps 02 and 05), written by parse.py
 
 
 @dataclass
@@ -117,15 +117,6 @@ def write_trace(steps: list[Step], out: Path) -> None:
             Path(f"{stem}.{kind}.jsonl").write_text("".join(lines), encoding="utf-8")
 
 
-def write_comments(steps: list[Step], path: Path) -> None:
-    """All comments of the paper, one JSON object per line: kind, text, line, part. The comment
-    feature uses part == "body"."""
-    comments = [c for s in steps if s.name in ("comments", "conditionals") for c in s.removed]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(_plain(c), ensure_ascii=False) + "\n" for c in comments),
-                    encoding="utf-8")
-
-
 def format_trace(paper: str, steps: list[Step]) -> str:
     rows = [f"{paper}   main file: {steps[0].removed[0]['main']}",
             f"  {'step':<15}{'chars':>10}{'removed':>9}{'problems':>10}"]
@@ -155,9 +146,6 @@ def main() -> None:
         write_trace(steps, args.out / paper_dir.name)
         print(format_trace(paper, steps))
         print(f"  files: {args.out / paper_dir.name}/\n")
-        PROSE_DIR.mkdir(parents=True, exist_ok=True)
-        (PROSE_DIR / f"{paper_dir.name}.txt").write_text(steps[-1].text, encoding="utf-8")
-        write_comments(steps, COMMENTS_DIR / f"{paper_dir.name}.jsonl")
 
 
 if __name__ == "__main__":

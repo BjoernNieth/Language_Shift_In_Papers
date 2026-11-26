@@ -37,8 +37,11 @@ output from disk, is resumable, and skips work already done.
 3. **Parse:** LaTeX → plain prose (drop math, citations, floats); extract TikZ blocks, math environments and
    `%` comments separately. Keep the parser deterministic and test it on a handful of real sources.
    Steps are listed in `src/language_shift/pipeline.py` (`STEPS`); `uv run python -m language_shift.pipeline <id>v1`
-   prints a per-step trace, writes every intermediate text to `data/trace/<id>/` and the final prose to
-   `data/prose/<id>.txt`. `uv run python -m language_shift.tag` turns that into Biber features per window
+   prints a per-step trace, writes every intermediate text to `data/trace/<id>/`.
+   `uv run python -m language_shift.parse` parses every LaTeX paper of `sample/papers.csv`
+   (resumable): prose (`data/prose/<id>.txt`), comments, TikZ blocks and math per paper, and one row of counts per paper in
+   `data/features/papers.parquet` (body only: `\begin{document}` to `\appendix`; the appendix is never used).
+   `uv run python -m language_shift.tag` turns that into Biber features per window
    (`data/features/biber/<id>.parquet`). pybiber 0.3.1 needs `polars<2`.
 4. **Features:** Biber features on fixed-length prose chunks, TikZ prevalence/counts/style, math macro and
    environment counts per 1k tokens. Biber code from the EMNLP 2026 paper:
