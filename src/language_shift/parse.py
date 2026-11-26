@@ -1,7 +1,11 @@
 """Parse every downloaded LaTeX paper: prose for the tagger, and one row of counts per paper.
 
-    uv run python -m language_shift.parse                # every latex paper in sample/papers.csv not parsed yet
+    uv run python -m language_shift.parse                # the first 76 LaTeX papers (by rank) per field-year
+    uv run python -m language_shift.parse --per-field-year 200
     uv run python -m language_shift.parse 2508.04926v1   # only these (parses again)
+
+76 per field-year are 66 x 76 = 5,016 papers. The download ranks papers at random within each field-year,
+so the first n by rank are a random sample of it. Papers already parsed are skipped.
 
 Per paper (<id> as in data/sources/unpacked/):
     data/prose/<id>.txt          the text for tag.py (pipeline step 15)
@@ -9,7 +13,8 @@ Per paper (<id> as in data/sources/unpacked/):
     data/tikz/<id>.jsonl         the tikzpicture blocks of the body
     data/math/<id>.jsonl         the math of the body
     data/features/papers/<id>.json   the counts below
-At the end all rows are collected in data/features/papers.parquet.
+At the end the rows of the sample are collected in data/features/papers.parquet, with field, year
+and subfield from sample/papers.csv.
 
 "Body" is always the text from \\begin{document} to \\appendix (or \\end{document}). Counts:
     status            ok | no_main (no LaTeX main file) | error: <message>
@@ -134,15 +139,21 @@ def _save_row(row: dict) -> dict:
     return row
 
 
-def latex_papers() -> list[str]:
-    """The papers the download kept as LaTeX, as folder names in data/sources/unpacked/."""
+def latex_papers(per_field_year: int) -> pl.DataFrame:
+    """The first n LaTeX papers by rank per field-year: field, year, subfield, dir (the folder name in
+    data/sources/unpacked/)."""
     with open(PAPERS_CSV, newline="") as f:
-        return [safe_name(r["id"], "v1") for r in csv.DictReader(f) if r["status"] == "latex"]
+        rows = [r for r in csv.DictReader(f) if r["status"] == "latex"]
+    papers = pl.DataFrame(rows).select(
+        "field", pl.col("year").cast(int), pl.col("rank").cast(int), "subfield",
+        pl.col("id").map_elements(lambda i: safe_name(i, "v1"), return_dtype=pl.String).alias("dir"))
+    return (papers.sort("rank").group_by("field", "year", maintain_order=True).head(per_field_year)
+            .sort("field", "year", "rank").drop("rank"))
 
 
-def write_table() -> pl.DataFrame:
-    rows = [json.loads(p.read_text()) for p in sorted(ROWS_DIR.glob("*.json"))]
-    table = pl.DataFrame(rows, infer_schema_length=None)
+def write_table(papers: pl.DataFrame) -> pl.DataFrame:
+    rows = [json.loads((ROWS_DIR / f"{d}.json").read_text()) for d in papers["dir"]]
+    table = papers.join(pl.DataFrame(rows, infer_schema_length=None).rename({"id": "dir"}), on="dir")
     table.write_parquet(TABLE)
     return table
 
@@ -150,9 +161,11 @@ def write_table() -> pl.DataFrame:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("ids", nargs="*", help="folder names in data/sources/unpacked, e.g. 2508.04926v1")
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--per-field-year", type=int, default=76)
+    ap.add_argument("--workers", type=int, default=3)
     args = ap.parse_args()
-    todo = args.ids or [p for p in latex_papers() if not (ROWS_DIR / f"{p}.json").exists()]
+    papers = latex_papers(args.per_field_year)
+    todo = args.ids or [p for p in papers["dir"] if not (ROWS_DIR / f"{p}.json").exists()]
     print(f"{len(todo):,} papers to parse")
     with ProcessPoolExecutor(args.workers) as pool:
         futures = [pool.submit(parse_paper, DATA_DIR / "unpacked" / p) for p in todo]
@@ -164,7 +177,9 @@ def main() -> None:
                 raise
             if i % 1000 == 0:
                 print(f"  {i:,} done", flush=True)
-    table = write_table()
+    if args.ids:
+        return
+    table = write_table(papers)
     print(f"{TABLE}: {len(table):,} papers")
     print(table.group_by(pl.col("status").str.slice(0, 40)).len().sort("len", descending=True))
 

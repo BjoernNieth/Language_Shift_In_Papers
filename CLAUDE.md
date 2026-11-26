@@ -38,8 +38,8 @@ output from disk, is resumable, and skips work already done.
    `%` comments separately. Keep the parser deterministic and test it on a handful of real sources.
    Steps are listed in `src/language_shift/pipeline.py` (`STEPS`); `uv run python -m language_shift.pipeline <id>v1`
    prints a per-step trace, writes every intermediate text to `data/trace/<id>/`.
-   `uv run python -m language_shift.parse` parses every LaTeX paper of `sample/papers.csv`
-   (resumable): prose (`data/prose/<id>.txt`), comments, TikZ blocks and math per paper, and one row of counts per paper in
+   `uv run python -m language_shift.parse` parses the first 76 LaTeX papers by rank per field-year
+   (5,016 papers, decided 2026-11-26: enough, and parsing all heats the Mac; `--per-field-year` raises it; resumable): prose (`data/prose/<id>.txt`), comments, TikZ blocks and math per paper, and one row of counts per paper in
    `data/features/papers.parquet` (body only: `\begin{document}` to `\appendix`; the appendix is never used).
    `uv run python -m language_shift.tag` turns that into Biber features per window
    (`data/features/biber/<id>.parquet`). pybiber 0.3.1 needs `polars<2`.
