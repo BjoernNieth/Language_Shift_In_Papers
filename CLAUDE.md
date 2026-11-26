@@ -41,8 +41,9 @@ output from disk, is resumable, and skips work already done.
    `uv run python -m language_shift.parse` parses the first 76 LaTeX papers by rank per field-year
    (5,016 papers, decided 2026-11-26: enough, and parsing all heats the Mac; `--per-field-year` raises it; resumable): prose (`data/prose/<id>.txt`), comments, TikZ blocks and math per paper, and one row of counts per paper in
    `data/features/papers.parquet` (body only: `\begin{document}` to `\appendix`; the appendix is never used).
-   `uv run python -m language_shift.tag` turns that into Biber features per window
-   (`data/features/biber/<id>.parquet`). pybiber 0.3.1 needs `polars<2`.
+   `uv run python -m language_shift.tag` turns that into Biber features per window of at least 500 words
+   (`data/features/biber/<id>.parquet`; placeholders counted nowhere; `tag.paper_means()` gives the mean per paper;
+   4 CPU threads by default, about 4 s per paper). pybiber 0.3.1 needs `polars<2`.
 4. **Features:** Biber features on fixed-length prose chunks, TikZ prevalence/counts/style, math macro and
    environment counts per 1k tokens. Biber code from the EMNLP 2026 paper:
    `github.com/BjoernNieth/Register_Aware_LLMs` (`scripts/02_get_biber_features.py`, `scripts/01_prepare_data.py`
