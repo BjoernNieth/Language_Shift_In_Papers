@@ -1,0 +1,4 @@
+remote_dir = "projects/Language_Shift_In_Papers"
+default_cluster = "alex"
+exclude = ["/data", "/data_depricated", "/data.zip", "notebooks/", "dev/", ".pytest_cache/", "sample/"]  # data lives in $WORK/language_shift/data
+pull = []

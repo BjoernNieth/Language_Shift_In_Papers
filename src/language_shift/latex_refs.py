@@ -47,6 +47,7 @@ REMOVE_COMMANDS = ["label", "nocite", "bibliography", "bibliographystyle", "addb
 REMOVE_NO_ARG = ["printbibliography"]
 
 _ALL = sorted(CITE_COMMANDS + REF_COMMANDS + REMOVE_COMMANDS + REMOVE_NO_ARG, key=len, reverse=True)
+# Regex to catch all cite and ref commands
 _CMD = re.compile(r"\\(" + "|".join(_ALL) + r")(?![a-zA-Z@])(\*?)")
 _BIB_ENV = re.compile(r"\\begin\s*\{thebibliography\}.*?\\end\s*\{thebibliography\}", re.S)
 
@@ -65,45 +66,59 @@ class Problem:
     start: int
 
 
+def _cut_bibliography(text: str, refs: list[Ref]) -> str:
+    """Removes every thebibliography environment and records it in refs."""
+    refs.extend(Ref("removed", "thebibliography", "", m.start()) for m in _BIB_ENV.finditer(text))
+    return _BIB_ENV.sub("", text)
+
+
+_REST_OF_LINE = re.compile(r"[ \t]*\n?")
+
+
+def _own_line_end(text: str, start: int, end: int) -> int:
+    """A removed command alone on its line takes the newline with it, so no empty line
+    (= paragraph break) is left behind."""
+    line_start = text.rfind("\n", 0, start) + 1
+    if text[line_start:start].strip():
+        return end
+    return _REST_OF_LINE.match(text, end).end()
+
+
 def replace_refs(text: str) -> tuple[str, list[Ref], list[Problem]]:
+    """ Replace citation and references in the text """
     refs: list[Ref] = []
     problems: list[Problem] = []
-
-    def cut_bib(m: re.Match) -> str:
-        refs.append(Ref("removed", "thebibliography", "", m.start()))
-        return ""
-
-    text = _BIB_ENV.sub(cut_bib, text)
-
-    def own_line_end(start: int, end: int) -> int:
-        """A removed command alone on its line takes the newline with it, so no empty line
-        (= paragraph break) is left behind."""
-        line_start = text.rfind("\n", 0, start) + 1
-        if text[line_start:start].strip():
-            return end
-        return re.compile(r"[ \t]*\n?").match(text, end).end()
+    text = _cut_bibliography(text, refs)
 
     out: list[str] = []
     i = 0
+    # Find ref commands in the text
     for m in _CMD.finditer(text):
+        # Skip matches that are something like \cite[See also \ref{...}]{...}
         if m.start() < i:
             continue
+        # Get name of cite\ref command
         name = m[1]
         j = m.end()
-        while (k := _skip_ws(text, j)) < len(text) and text[k] == "[":  # optional arguments
+        # Parse all optional characters in []
+        while (k := _skip_ws(text, j)) < len(text) and text[k] == "[":  
+            # Make sure [] inside {} are correctly handled
             e = _group_end(text, k, "[")
             if e < 0:
                 break
             j = e
+        # \printbibliography has no additional arguments
         if name in REMOVE_NO_ARG:
             refs.append(Ref("removed", name, "", m.start()))
             out.append(text[i:m.start()])
-            i = own_line_end(m.start(), j)
+            i = _own_line_end(text, m.start(), j)
             continue
         j = _skip_ws(text, j)
+        # There was a problem parsing something
         if j >= len(text) or text[j] != "{" or (e := _group_end(text, j)) < 0:
             problems.append(Problem(f"\\{name} without {{argument}}", m.start()))
             continue
+        # Handle commands with multiple arguments
         keys = text[j + 1:e - 1].strip()
         if name in MULTI_CITE:  # \cites[pre][post]{a}[pre][post]{b}: read all groups
             while True:
@@ -114,6 +129,7 @@ def replace_refs(text: str) -> tuple[str, list[Ref], list[Problem]]:
                     break
                 keys += "," + text[k + 1:ke - 1].strip()
                 e = ke
+        # Log replaced commands and placeholders
         if name in CITE_COMMANDS:
             kind, repl = "cite", CITE_TOKEN
         elif name in REF_COMMANDS:
@@ -123,6 +139,6 @@ def replace_refs(text: str) -> tuple[str, list[Ref], list[Problem]]:
         refs.append(Ref(kind, name, keys, m.start()))
         out.append(text[i:m.start()])
         out.append(repl)
-        i = own_line_end(m.start(), e) if kind == "removed" else e
+        i = _own_line_end(text, m.start(), e) if kind == "removed" else e
     out.append(text[i:])
     return "".join(out), refs, problems

@@ -32,8 +32,14 @@ Argument reading follows LaTeX: spaces before an argument are skipped; an argume
 single token (\\abs x -> x, \\abs\\alpha -> \\alpha); an optional first argument is [..] or the default.
 After a macro *without* arguments, spaces and one newline become a single space. (TeX drops them, so
 "\\etal on" prints "et al.on"; for the tagger, an extra space is harmless and glued words are not.)
-\\xspace becomes a space before a word and nothing before punctuation, as the xspace package does. Expansion repeats until nothing changes, at most
-MAX_ROUNDS times, and stops if the text grows beyond MAX_GROWTH times its size (recursive macros).
+\\xspace becomes a space before a word and nothing before punctuation, as the xspace package does.
+
+Expansion repeats until nothing changes. Each round expands the outermost uses, so the rounds needed are
+the depth of the definitions plus the nesting of uses in the text (2026-11-30, 2,000 papers: at most 9).
+A paper that still changes after MAX_ROUNDS rounds, or whose text grows beyond MAX_GROWTH times its
+size (macros that end up using each other, e.g. because we take the last definition everywhere,
+unlike TeX), raises MacroExpansionError: parse.py records it as a failed paper. Neither happened in
+those 2,000 papers (largest growth 2.0x).
 """
 
 from __future__ import annotations
@@ -41,18 +47,24 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
+from functools import partial
 
-MAX_ROUNDS = 10
+MAX_ROUNDS = 50
 MAX_GROWTH = 10
 
 _NAME = r"[a-zA-Z@]+"
+
+
+class MacroExpansionError(Exception):
+    """Expansion did not stop: more than MAX_ROUNDS rounds, or the text grew beyond MAX_GROWTH times."""
+# TeX Programming macros which are too complex to expand safely
 _TEX_PROGRAMMING = re.compile(
-    # \iffalse/\iftrue (and their \else, \fi) are fine: \hide{x} = \iffalse #1\fi is how authors
-    # hide text, and step 05 removes it after expansion.
     r"\\(if(?!false(?![a-zA-Z])|true(?![a-zA-Z]))[a-zA-Z]*|csname|expandafter|catcode|mathcode|[egx]?def|let|global|advance|setbox"
     r"|futurelet|afterassignment|(?:re)?newcommand|providecommand|newenvironment"
     r"|[a-zA-Z]*@[a-zA-Z@]*)(?![a-zA-Z])")
-_XSPACE = re.compile(r"\\xspace(?![a-zA-Z@])\s*(\w)?")  # group 1: the next word's first letter
+# Find Xspace commands which are not followed by a letter or @
+_XSPACE = re.compile(r"\\xspace(?![a-zA-Z@])\s*(\w)?") 
+# Find the start of a macro definition
 _DEF_START = re.compile(
     r"\\(?P<kind>(?:renew|provide|new)command|DeclareRobustCommand)\*?\s*"
     rf"(?:\{{\s*\\(?P<n1>{_NAME})\s*\}}|\\(?P<n2>{_NAME}))"
@@ -64,11 +76,11 @@ _DEF_START = re.compile(
 @dataclass
 class Macro:
     nargs: int
-    default: str | None  # default of an optional first argument, None if it has none
+    default: str | None 
     body: str
 
 
-# ------------------------------------------------------------------ reading LaTeX
+
 def _skip_ws(text: str, i: int) -> int:
     """Skips spaces/tabs and one newline, never a paragraph break (empty line)."""
     seen_nl = False
@@ -157,15 +169,21 @@ def find_macros(text: str) -> tuple[dict[str, Macro], list[tuple[str, str]]]:
     Returns (macros, skipped) with skipped = [(name, reason)]."""
     macros: dict[str, Macro] = {}
     skipped: list[tuple[str, str]] = []
+    # Scan for LaTex macro definition
     for m in _DEF_START.finditer(text):
         name, macro, _, reason = _parse_def(text, m)
+
+        # Skip macros that change tex behavhior as they are too complex for simple expansion
         if macro is not None and ("@" in name or _TEX_PROGRAMMING.search(macro.body)):
             hit = "@ in the name" if "@" in name else "\\" + _TEX_PROGRAMMING.search(macro.body)[1]
             macro, reason = None, f"TeX programming ({hit})"
+        # Skip recursive expansion loops 
         elif macro is not None and re.search(r"\\" + re.escape(name) + r"(?![a-zA-Z@])", macro.body):
             macro, reason = None, "uses itself"  # \\Phi -> \\textbf{\\Phi} would never stop
+        # Skip empty macro definitions
         if macro is None:
             skipped.append((name, reason))
+        # Else, add the macro to the dictionary of macros
         else:
             macros[name] = macro
     return macros, skipped
@@ -191,13 +209,19 @@ def remove_definitions(text: str, names: Collection[str] | None = None) -> str:
 
 
 # ------------------------------------------------------------------ expansion
+_PARAM = re.compile(r"##|#[1-9]")
+
+
+def _param_value(m: re.Match, args: list[str]) -> str:
+    """##  -> #, #k -> the k-th argument (left as it is if there is no k-th)."""
+    if m[0] == "##":
+        return "#"
+    k = int(m[0][1]) - 1
+    return args[k] if k < len(args) else m[0]
+
+
 def _substitute(body: str, args: list[str]) -> str:
-    def rep(m: re.Match) -> str:
-        if m[0] == "##":
-            return "#"
-        k = int(m[0][1]) - 1
-        return args[k] if k < len(args) else m[0]
-    return re.sub(r"##|#[1-9]", rep, body)
+    return _PARAM.sub(partial(_param_value, args=args), body)
 
 
 def _with_separator(body: str) -> str:
@@ -260,11 +284,15 @@ def expand_macros(text: str, macros: dict[str, Macro]) -> str:
         names = sorted(macros, key=len, reverse=True)
         pat = re.compile(r"\\(" + "|".join(map(re.escape, names)) + r")(?![a-zA-Z@])")
         limit = MAX_GROWTH * max(len(text), 1000)
-        for _ in range(MAX_ROUNDS):
+        for rounds in range(1, MAX_ROUNDS + 1):
             new = _expand_once(text, macros, pat)
-            if new == text or len(new) > limit:
+            if new == text:
                 break
+            if len(new) > limit:
+                raise MacroExpansionError(f"macro expansion: text grew over {MAX_GROWTH}x in round {rounds}")
             text = new
+        else:
+            raise MacroExpansionError(f"macro expansion: still changing after {MAX_ROUNDS} rounds")
     return _XSPACE.sub(lambda m: " " + m[1] if m[1] else "", text)
 
 

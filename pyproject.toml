@@ -6,6 +6,7 @@ requires-python = ">=3.12"  # tarfile extraction filters
 dependencies = [
     "en-core-web-sm",
     "en-core-web-trf",
+    "lingua-language-detector>=2.2.0",
     "polars<2",
     "pybiber>=0.3.1",
     "pylatexenc>=2.11",

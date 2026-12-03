@@ -48,3 +48,19 @@ def test_no_glued_words_after_macros_without_arguments():
     text, _ = expand_document("\\newcommand{\\method}{FooNet\\xspace}\n\\newcommand{\\etal}{et al.}\n"
                               "We propose \\method which beats \\method. Smith \\etal on this.\n")
     assert text == "We propose FooNet which beats FooNet. Smith et al. on this.\n"
+
+
+def test_deep_but_finite_nesting_is_expanded_completely():
+    # a chain of 12 macros, used inside its own arguments: more rounds than the old limit of 10
+    defs = "".join(f"\\newcommand{{\\m{chr(97 + i)}}}{{\\m{chr(98 + i)}}}\n" for i in range(11))
+    defs += "\\newcommand{\\ml}{END}\n\\newcommand{\\w}[1]{(#1)}\n"
+    text, _ = expand_document(defs + "\\w{\\w{\\w{\\ma}}}\n")
+    assert text.replace(" ", "").strip() == "(((END)))"
+
+
+def test_macros_that_use_each_other_are_a_failure_not_a_silent_stop():
+    from language_shift.latex_macros import MacroExpansionError
+    with pytest.raises(MacroExpansionError, match="grew over"):
+        expand_document("\\newcommand{\\a}{\\b\\b}\n\\newcommand{\\b}{\\a\\a}\n\\a\n")  # doubles each round
+    with pytest.raises(MacroExpansionError, match="still changing after"):
+        expand_document("\\newcommand{\\a}{\\b}\n\\newcommand{\\b}{\\a}\n\\a\n")

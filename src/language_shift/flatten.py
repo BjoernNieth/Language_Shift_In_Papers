@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from language_shift.latex_comments import BEGIN_DOC
 from language_shift.latex_macros import expand_macros, find_macros, remove_definitions
 
 TIMEOUT = 60  # seconds; latexpand recurses forever on a file that inputs itself
@@ -18,7 +19,7 @@ _OUTSIDE = re.compile(
     r"(?:\s*\{([^{}]*)\})?")
 _NOT_FOUND = re.compile(r"Could not find file \[(.*)\]")
 _DOCCLASS = re.compile(r"^[^%\n]*\\document(?:class|style)\b", re.M)
-_BEGIN_DOC = re.compile(r"^[^%\n]*\\begin\s*\{document\}", re.M)
+_BEGIN_DOC = re.compile(r"^[^%\n]*" + BEGIN_DOC.pattern, re.M)  # not after a % (raw source)
 
 
 class FlattenError(Exception):
@@ -80,7 +81,8 @@ def flatten(root: Path, main: Path) -> tuple[str, list[str]]:
     data = (root / main).read_bytes()
     # Create a flattened version of the main file
     prepared = (root / main).with_name(".flatten-main.tex")
-    prepared.write_bytes(expand_input_wrappers(decode(data)).encode(encoding(data)))
+    text = strip_include_extension(expand_input_wrappers(decode(data)))
+    prepared.write_bytes(text.encode(encoding(data)))
     try:
         # Call latexpand to flatten the main file into a single file
         r = subprocess.run(["latexpand", "--keep-comments", prepared.name], cwd=prepared.parent,
@@ -106,6 +108,15 @@ def expand_input_wrappers(text: str) -> str:
                 if _INCLUDES_A_FILE.search(m.body) or (name in in_paths and m.nargs == 0)}
     # Expand all macros which include a file and remove their definitions
     return expand_macros(remove_definitions(text, wrappers), wrappers)
+
+
+_INCLUDE_TEX = re.compile(r"\\include\s*\{\s*([^{}]*?)\.tex\s*\}")
+
+
+def strip_include_extension(text: str) -> str:
+    """\\include{sec.tex} -> \\include{sec}: LaTeX accepts both, latexpand adds .tex and would look
+    for sec.tex.tex."""
+    return _INCLUDE_TEX.sub(r"\\include{\1}", text)
 
 
 # ------------------------------------------------------------------ files

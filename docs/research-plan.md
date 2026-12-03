@@ -15,7 +15,7 @@ Amro's master project (2026) was a pilot on this question (Biber features + MMD 
 - **Bonus – Comments:** LaTeX comments are never published, so leftover prompts or LLM output there is direct evidence. Cheap to scan.
 
 ## Design
-- **Corpus:** arXiv LaTeX sources, stratified sample of 1000 papers per field per year (raised from 500 on 2026-11-24), 2005–2026 (extended from 2018–2026 on 2026-11-24 for a longer pre-LLM baseline), **v1 only** (revisions of old papers may be LLM-edited later). Downloaded one by one through the arXiv API at the allowed rate (66 field-years × 1000 = 66k LaTeX papers ≈ 2–3 days, ≈ 280 GB at one request per second). A LaTeX paper has a .tex file with `\documentclass` (or `\documentstyle`) and `\begin{document}`; AMS-TeX and plain TeX sources (old math papers) are excluded like PDF-only ones (decided 2026-11-24; report in the data section, it slightly favours early adopters of LaTeX in 2005–2010 math). Existing corpora (RedPajama-arXiv, unarXive) stop around 2023 or strip comments and LaTeX.
+- **Corpus:** arXiv LaTeX sources, stratified sample of 100 usable papers per field per month (decided 2026-12-03, see the usable rule under Features; 84 LaTeX papers from 2026-11-26; before: 1000 per field-year, raised from 500 on 2026-11-24), 2005-01 to 2026-10 (extended from 2018–2026 on 2026-11-24 for a longer pre-LLM baseline), **latest version** of each paper, dated by that version (decided 2026-11-26; until then v1 only). Dating by the latest version keeps the pre-ChatGPT reference free of post-ChatGPT revisions (2–5% of papers first submitted before Dec 2022 have their latest version after it); the version is pinned to the metadata harvest of 2026-10-30. Consequence to report: recent months mix new papers with revisions of older ones (19% of the papers dated 2026 were first submitted earlier). Downloaded one by one through the arXiv API at the allowed rate (786 field-months × 84 ≈ 66k LaTeX papers ≈ 2–3 days at one request per second; about half were already on disk from the v1 download). A LaTeX paper has a .tex file with `\documentclass` (or `\documentstyle`) and `\begin{document}`; AMS-TeX and plain TeX sources (old math papers) are excluded like PDF-only ones (decided 2026-11-24; report in the data section, it slightly favours early adopters of LaTeX in 2005–2010 math). Papers not in English are excluded from the Biber features (decided 2026-11-27; under 10% English function words or under 60% ASCII words; 49 of the first 14,988 papers, mostly math before 2023; report in the data section; since 2026-12-03 decided by lingua and replaced by the next candidate, see the usable rule). Existing corpora (RedPajama-arXiv, unarXive) stop around 2023 or strip comments and LaTeX.
 - **Fields** (by LLM use as in Liang et al. 2024): CS (high), physics (medium), math (low), each the whole arXiv group by primary category (decided 2026-11-24; subfield mix is controlled in the analysis), plus possibly one field with little TikZ so far.
 - **Features:**
   - Prose: LaTeX → plain text, the Biber feature set from the EMNLP 2026 paper, fixed-length chunks.
@@ -35,13 +35,45 @@ Amro's master project (2026) was a pilot on this question (Biber features + MMD 
     (mean word length) computed without them. Writing math out as text was rejected (many symbol tokens,
     depends on notation style). Measured on 150 papers: MATHEXPR is a median 7.4% of words (max 24%),
     CITEREF 0.7%, XREF 0.9%, so uncorrected they would tie the register features to math density.
+    Revised 2026-12-02: footnotes leave the prose (no longer a paragraph after their own) and are kept
+    apart (`data/footnotes/<id>.jsonl`, counts `footnotes`, `footnote_words` per paper), to be analysed
+    separately if useful; `\footnotetext` counts as a footnote, `\footnotemark` is dropped.
+    Revised 2026-12-03 (tagging): no windows; the whole prose of a paper is one document and gives one row
+    of features (the windows existed only to be averaged per paper). f_43 is the moving-average type-token
+    ratio (MATTR, window of 100 words, pybiber's default; without placeholders), which does not depend on
+    paper length as TTR does. Placeholders still count nowhere: their share falls over time (median 9.8% of
+    words in 2005–09, 5.8% in 2025–26, on about 77,800 papers), so counting them would bend the trends through
+    the placeholder string (word length, nouns, rates), not through the writing. Math and citations are
+    features of their own instead: inline math, display math, citations and cross-references per 1,000 real
+    words of prose (MATHEXPR in the prose split by the math step's kinds; CITEREF; XREF). Each kind of
+    feature is its own source (one table per paper), joined on the paper (`features.combined()`), so further
+    taggers can be added.
+    Revised 2026-12-03: only *usable* papers are analysed: a complete, readable LaTeX source and at least 1,000
+    words of prose (`min_prose_words` in `config.toml`; the Biber features are rates per 1,000 words, so this is
+    the minimum length of a full paper). Not usable: `missing_includes` (latexpand could not find an
+    `\input`/`\include` file, also when it is only a macro file such as Scientific Word's `tcilatex`), `subfiles`
+    (`\subfile` is not expanded), `pdf_wrapper` (the body only embeds a PDF), `short` (under 1,000 words: failed
+    parsing or short formats such as notes, errata, proceedings abstracts), `not_english` (lingua, default
+    high-accuracy mode, on the first 1,000 words of prose without placeholders, none decided under 100 words; it
+    replaces the function-word check of 2026-11-27 and also catches bilingual papers whose prose carries a German
+    or Japanese version). The download parses every LaTeX paper
+    and replaces an unusable one by the next candidate by rank, so each field-month keeps 100 papers; the population
+    is "arXiv papers with a complete LaTeX source and at least 1,000 words of prose". On the 4,716 papers parsed
+    first: 54 incomplete or unreadable (1.1%) and 99 short (2.1%, more than half of them math), slightly more in the
+    early years; replacing them keeps the counts but not the kind of paper, so the exclusions per field and period
+    are reported in the paper (RESULTS.md, 2026-12-03).
   - TikZ: prevalence and count, TikZ vs. `\includegraphics`, code length; second stage: style features (comments, `\tikzset`/`every node/.style`, libraries, coordinate precision).
   - Math: environment and macro counts per 1k tokens.
   - All features (prose, comments, TikZ, math) come from the body, `\begin{document}` to `\appendix`; the appendix is
-    never used (2026-11-26). Math is counted with floats and front matter (tables, algorithms and titles have math),
+    never used (2026-11-26). The appendix also starts at a heading titled Appendix without `\appendix`
+    (`\section{Appendix}`, `\section*{Appendix A: …}`; 2026-11-30, 15 of 352 papers). Math is counted with floats and front matter (tables, algorithms and titles have math),
     without TikZ; author macros are counted before expansion. Counts are normalised by the prose words.
-  - Parsing and features use the first 76 LaTeX papers by rank per field-year (66 × 76 = 5,016, a random sample
-    of each field-year; decided 2026-11-26). The 1000 per field-year downloaded stay available for raising it.
+  - Comments are measured in words and non-empty lines (2026-11-30), not in number of comments: a paragraph
+    hidden with `%` on each line is 10 comments, the same paragraph in `\iffalse` or a comment environment is one.
+    Each comment keeps its marker (`%`, `\begin{comment}`, `\iffalse`) and its start and end line.
+  - Parsing and features use all 100 usable papers per field-month (786 × 100, fewer in early CS months; decided
+    2026-12-03). Until then only the first 6 LaTeX papers by rank per field-month were parsed (4,716; decided
+    2026-11-26).
 - **Analysis:**
   - MMD between consecutive years and against a pre-2022 reference, normalised by a permutation chance distribution, as in the Biber paper.
   - TikZ: interrupted time series (trend 2018–2022 vs. 2023–2026) per field.

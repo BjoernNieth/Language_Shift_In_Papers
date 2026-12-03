@@ -13,8 +13,7 @@ from that point on the same paragraph.
 Recognised math:
   inline   $...$   \\(...\\)   \\begin{math}...\\end{math}
   display  $$...$$   \\[...\\]   \\begin{<env>}...\\end{<env>} for env in DISPLAY_ENVS (also starred)
-Skipped without change: \\$ (a dollar sign), verbatim-like environments and \\verb|...|, whose content is
-not LaTeX.
+Skipped without change: \\$ (a dollar sign).
 
 Display math often ends with the sentence's punctuation inside it ("\\[ x = y. \\]"). That punctuation
 is moved after the placeholder, so sentence splitting still sees the end of the sentence.
@@ -30,9 +29,10 @@ MATH_TOKEN = "MATHEXPR"  # one fixed word; how spaCy tags it is checked in the d
 DISPLAY_ENVS = ["equation", "align", "alignat", "flalign", "gather", "multline", "eqnarray",
                 "displaymath", "dmath", "dgroup", "darray", "subequations"]
 INLINE_ENVS = ["math"]
-VERBATIM_ENVS = ["verbatim", "Verbatim", "lstlisting", "minted", "alltt", "comment"]
 
+# Regex for any env or env*
 _ENV_RE = re.compile(r"\\begin\s*\{(?P<name>[a-zA-Z]+)(?P<star>\*?)\}")
+# Regex for ensuremath env
 _ENSUREMATH_RE = re.compile(r"\\ensuremath\s*\{")
 
 
@@ -54,7 +54,6 @@ def _group_end(text: str, i: int) -> int:
     return -1
 
 
-_VERB_RE =re.compile(r"\\verb\*?(?P<d>[^a-zA-Z\s])")
 _TRAILING_PUNCT = re.compile(r"([.,;:!?])(?:\s|\\[,;:!> ]|\\q?quad\b|~|\\hfill\b)*$")
 
 
@@ -84,21 +83,33 @@ def _skip_command(text: str, i: int) -> int:
     return i + 2  # \$, \\, \[, \{ ... : two characters
 
 
+_INLINE_CLOSERS = ("$", "\\)")
+# Regex for different paragraph breaks
+_BLANK_LINE = re.compile(r"\n[ \t]*\r?\n") 
+
+
 def _find_closing(text: str, i: int, closer: str) -> int:
     """Index of `closer` ("$", "$$", "\\)", "\\]") at or after i, skipping escaped characters
-    (\\$ is a dollar sign, \\\\[2pt] is a line break). Only counts a closer outside braces, so
+    (\\$ is a dollar sign, \\\\[2pt] is a line break). Only counts a closer outside braces, soy
     $x \\text{ if $y$}$ closes at the last $. -1 if not found."""
     depth = 0
+    # Loop through the text by character
     while i < len(text):
+        # Check if closign sequence starting at i
+        # Make sure the whole depth of sequence was also closed
         if depth == 0 and text.startswith(closer, i):
             return i
-        if closer == "$" and text.startswith("\n\n", i):  # inline math never spans a paragraph
+        # Inline math should close in same paragraph, otherwise it is not inline math 
+        if closer in _INLINE_CLOSERS and text[i] == "\n" and _BLANK_LINE.match(text, i):
             return -1
+        # If a \\ get the position after thsi control sequence
         if text[i] == "\\":
             i = _skip_command(text, i)
             continue
+        # Nested math expresiion
         if text[i] == "{":
             depth += 1
+        # Closing one nesting
         elif text[i] == "}" and depth > 0:
             depth -= 1
         i += 1
@@ -130,60 +141,65 @@ def _placeholder(latex: str, kind: str) -> str:
     return MATH_TOKEN
 
 
+def _take(text: str, out: list[str], maths: list[Math], start: int, kind: str, delim: str,
+          content_start: int, content_end: int, after: int) -> int:
+    """Records the math text[content_start:content_end] (its construct starts at `start`), appends its
+    placeholder to out and returns `after`, where the scan goes on."""
+    latex = text[content_start:content_end]
+    maths.append(Math(kind, delim, latex, start))
+    out.append(_placeholder(latex, kind))
+    return after
+
+
 def replace_math(text: str) -> tuple[str, list[Math], list[Problem]]:
     out: list[str] = []
     maths: list[Math] = []
     problems: list[Problem] = []
     i, n = 0, len(text)
-
-    def take(kind: str, delim: str, content_start: int, content_end: int, after: int):
-        nonlocal i
-        latex = text[content_start:content_end]
-        maths.append(Math(kind, delim, latex, i))
-        out.append(_placeholder(latex, kind))
-        i = after
-
+    # Loop through the text line by line
     while i < n:
         c = text[i]
         if c == "\\":
+            # Check if a math starts with \[ or \(
             if text.startswith("\\(", i) or text.startswith("\\[", i):
+                # Get the closing character as ) or ]
                 closer = "\\)" if text[i + 1] == "(" else "\\]"
+                # Get the line with the closing mark 
                 j = _find_closing(text, i + 2, closer)
+                # -1 only returned on probles
                 if j < 0:
                     problems.append(Problem(f"no closing {closer}", i))
                     out.append(text[i:i + 2]); i += 2
                     continue
-                take("inline" if closer == "\\)" else "display", text[i:i + 2], i + 2, j, j + 2)
+                # Replace math expression by place holder and record math expression
+                i = _take(text, out, maths, i, "inline" if closer == "\\)" else "display", text[i:i + 2],
+                          i + 2, j, j + 2)
                 continue
+            # Handel ensure math 
             em = _ENSUREMATH_RE.match(text, i)
             if em:  # \ensuremath{...} is math wherever it stands
                 e = _group_end(text, em.end() - 1)
                 if e > 0:
-                    take("inline", "\\ensuremath", em.end(), e - 1, e)
+                    i = _take(text, out, maths, i, "inline", "\\ensuremath", em.end(), e - 1, e)
                     continue
+            # Check if there is an env
             m = _ENV_RE.match(text, i)
             if m:
                 name, full = m["name"], m["name"] + m["star"]
-                if name in DISPLAY_ENVS or name in INLINE_ENVS or name in VERBATIM_ENVS:
+                # Check if it is an inline or display math env
+                if name in DISPLAY_ENVS or name in INLINE_ENVS:
                     s, e = _find_env_end(text, m.end(), full)
                     if s < 0:
                         problems.append(Problem(f"no \\end{{{full}}}", i))
                         out.append(m[0]); i = m.end()
                         continue
-                    if name in VERBATIM_ENVS:
-                        out.append(text[i:e]); i = e
-                    else:
-                        take("inline" if name in INLINE_ENVS else "display", full, m.end(), s, e)
+                    i = _take(text, out, maths, i, "inline" if name in INLINE_ENVS else "display", full,
+                              m.end(), s, e)
                     continue
-            v = _VERB_RE.match(text, i)
-            if v:
-                j = text.find(v["d"], v.end())
-                j = n - 1 if j < 0 else j
-                out.append(text[i:j + 1]); i = j + 1
-                continue
             j = _skip_command(text, i)
             out.append(text[i:j]); i = j
             continue
+        # Classic inline $ or $$ 
         if c == "$":
             double = text.startswith("$$", i)
             closer = "$$" if double else "$"
@@ -192,7 +208,8 @@ def replace_math(text: str) -> tuple[str, list[Math], list[Problem]]:
                 problems.append(Problem(f"no closing {closer}", i))
                 out.append(closer); i += len(closer)
                 continue
-            take("display" if double else "inline", closer, i + len(closer), j, j + len(closer))
+            i = _take(text, out, maths, i, "display" if double else "inline", closer, i + len(closer), j,
+                      j + len(closer))
             continue
         out.append(c)
         i += 1

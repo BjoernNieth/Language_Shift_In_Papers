@@ -4,10 +4,10 @@ text -> (text, removed, problems), like the other steps in pipeline.STEPS.
     drop_appendix      cut at \\appendix (or \\begin{appendices})
     drop_front_matter  \\title, \\author, affiliations, keywords, ...; the abstract stays
     extract_tikz       tikzpicture blocks and inline \\tikz out (kept for the TikZ features)
-    drop_floats        figures, tables, algorithms, code listings, \\caption, \\includegraphics
+    drop_floats        figures, tables, algorithms, code listings and \\verb, \\caption, \\includegraphics
     drop_layout        \\vspace{..}, \\pagestyle{..}, \\vskip 0.5cm and other setup commands
     drop_headings      \\section{...} and the like, with their title
-    move_footnotes     \\footnote{x} out of the sentence; x becomes a paragraph after it
+    drop_footnotes     \\footnote{x} and \\footnotetext{x} out of the prose (kept apart by parse.py)
     to_plain_text      everything else with pylatexenc: \\textit{x} -> x, `` -> ", \\"o -> ö, ...
 """
 
@@ -25,23 +25,58 @@ from language_shift.latex_macros import _group_end, _skip_ws
 from language_shift.latex_comments import APPENDIX
 from language_shift.latex_math import MATH_TOKEN
 
+
 FRONT_MATTER = [
-    "title", "subtitle", "author", "and", "affiliation", "affil", "address", "email", "institute",
-    "institution", "thanks", "date", "keywords", "maketitle", "orcid", "titlerunning",
-    "authorrunning", "shorttitle", "shortauthors", "IEEEauthorblockN", "IEEEauthorblockA",
+    # LaTeX (article, report) and many classes
+    "title", "subtitle", "author", "and", "thanks", "date", "maketitle", "keywords", "orcid",
+    # running heads
+    "markboth", "markright",
+    # REVTeX (APS, AIP)
+    "affiliation", "altaffiliation", "address", "email", "homepage", "collaboration", "pacs", "preprint",
+    # AASTeX (AAS journals)
+    "affil", "altaffilmark", "altaffiltext", "nocollaboration", "correspondingauthor", "received",
+    "accepted", "facilities", "software",
+    # MNRAS
+    "pagerange", "pubyear",
+    # A&A
+    "offprints",
+    # Springer (llncs, svjour)
+    "institute", "inst", "titlerunning", "authorrunning",
+    # Elsevier (elsarticle)
+    "ead", "corref", "cortext", "fntext", "fnref", "tnotetext", "tnoteref",
+    # AMS (amsart, amsproc)
+    "curraddr", "urladdr", "subjclass", "dedicatory",
+    # ACM (acmart)
+    "institution", "shortauthors", "ccsdesc", "authornote", "authornotemark", "titlenote", "subtitlenote",
+    "additionalaffiliation", "authorsaddresses",
+    # IEEE (IEEEtran and its older form)
+    "IEEEauthorblockN", "IEEEauthorblockA", "IEEEmembership", "IEEEspecialpapernotice", "IEEEpubid",
+    "authorblockN", "authorblockA",
+    # ICML
     "icmltitle", "icmltitlerunning", "icmlauthor", "icmlaffiliation", "icmlcorrespondingauthor",
-    "icmlkeywords", "printAffiliationsAndNotice", "pacs", "ccsdesc", "received", "accepted",
-    "correspondingauthor", "corresp", "authornote", "authorrunninghead", "titlerunninghead",
-    "subjclass", "facilities", "software", "dedicatory",
+    "icmlkeywords", "printAffiliationsAndNotice",
+    # JMLR
+    "jmlrheading", "ShortHeadings", "editor",
+    # APA (apa6, apa7)
+    "shorttitle",
+    # other journal classes (Oxford University Press, Kluwer)
+    "corresp", "authorrunninghead", "titlerunninghead",
 ]
-FRONT_MATTER_ENVS = ["keywords", "IEEEkeywords", "CCSXML", "teaserfigure", "frontmatter"]
+FRONT_MATTER_ENVS = [
+    "keywords",                         # many classes
+    "frontmatter",                      # Elsevier (elsarticle)
+    "IEEEkeywords",                     # IEEE
+    "CCSXML", "teaserfigure",           # ACM
+    "icmlauthorlist",                   # ICML
+]
 FLOAT_ENVS = [
     "figure", "table", "wrapfigure", "wraptable", "sidewaysfigure", "sidewaystable", "SCfigure",
     "subfigure", "algorithm", "algorithm2e", "algorithmic", "lstlisting", "listing", "minted",
-    "verbatim", "Verbatim", "tabular", "tabularx", "tabulary", "longtable", "tabu", "deluxetable",
+    "verbatim", "Verbatim", "alltt", "tabular", "tabularx", "tabulary", "longtable", "tabu", "deluxetable",
     "supertabular", "xtabular", "threeparttable", "tblr", "longtblr", "picture",
 ]
 FLOAT_COMMANDS = ["caption", "captionof", "subcaption", "includegraphics"]
+# Caption commands
 HEADINGS = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"]
 # Layout and setup commands whose arguments are not text (pylatexenc would keep them: "fancy")
 SETUP = [
@@ -76,7 +111,7 @@ def _command_spans(text: str, names: list[str]):
 
 def _env_spans(text: str, names: list[str]):
     """Yields (start, end) of every \\begin{name}...\\end{name} (also starred), outermost only."""
-    pat = re.compile(r"\\(begin|end)\{(%s)\*?\}" % "|".join(map(re.escape, names)))
+    pat = re.compile(r"\\(begin|end)\s*\{(%s)\*?\}" % "|".join(map(re.escape, names)))  # \begin {x} compiles too
     depth, start = Counter(), None
     for m in pat.finditer(text):
         if m[1] == "begin":
@@ -100,8 +135,9 @@ def _cut(text: str, spans) -> tuple[str, list[str]]:
     return "".join(out) + text[i:], removed
 
 
-# ------------------------------------------------------------------ steps
+
 def drop_appendix(text: str) -> tuple[str, list, list]:
+    """ Remove the appendix """
     m = APPENDIX.search(text)
     if m is None:
         return text, [], []
@@ -109,6 +145,7 @@ def drop_appendix(text: str) -> tuple[str, list, list]:
 
 
 def drop_front_matter(text: str) -> tuple[str, list, list]:
+    """ Drop different standard template commands and environments """
     text, envs = _cut(text, _env_spans(text, FRONT_MATTER_ENVS))
     text, commands = _cut(text, _command_spans(text, FRONT_MATTER))
     return text, envs + commands, []
@@ -132,10 +169,24 @@ def _inline_tikz_spans(text: str):
             yield m.start(), e + 1
 
 
+_VERB = re.compile(r"\\verb\*?([^a-zA-Z\s])")  # \verb|code|: any non-letter delimiter, no braces
+
+
+def _verb_spans(text: str):
+    """Yields (start, end) of every \\verb|...|. Without its closing delimiter it ends at the line end,
+    as \\verb never crosses one."""
+    for m in _VERB.finditer(text):
+        line_end = text.find("\n", m.end())
+        line_end = len(text) if line_end < 0 else line_end
+        j = text.find(m[1], m.end(), line_end)
+        yield m.start(), line_end if j < 0 else j + 1
+
+
 def drop_floats(text: str) -> tuple[str, list, list]:
+    text, verbs = _cut(text, _verb_spans(text))  # first: its code may look like \end{figure}
     text, envs = _cut(text, _env_spans(text, FLOAT_ENVS))
     text, commands = _cut(text, _command_spans(text, FLOAT_COMMANDS))
-    return text, envs + commands, []
+    return text, verbs + envs + commands, []
 
 
 def drop_layout(text: str) -> tuple[str, list, list]:
@@ -149,17 +200,18 @@ def drop_headings(text: str) -> tuple[str, list, list]:
     return text, removed, []
 
 
-def move_footnotes(text: str) -> tuple[str, list, list]:
-    """Each footnote goes, as its own paragraph, after the paragraph it was in."""
-    paragraphs = re.split(r"\n[ \t]*\n", text)
-    out, notes = [], []
-    for p in paragraphs:
-        spans = [(s, e, a) for s, e, a in _command_spans(p, ["footnote"]) if a]
-        p, _ = _cut(p, spans)
-        out.append(p)
-        out += [a[-1] for _, _, a in spans]
-        notes += [a[-1] for _, _, a in spans]
-    return "\n\n".join(out), notes, []
+def drop_footnotes(text: str) -> tuple[str, list, list]:
+    """Footnotes leave the prose; removed is their LaTeX text (parse.py saves them apart).
+    \\footnotemark goes too, its \\footnotetext counts as the footnote. A footnote inside a footnote
+    stays part of the outer one."""
+    spans, end = [], 0
+    for s, e, args in _command_spans(text, ["footnote", "footnotetext"]):
+        if args and s >= end:
+            spans.append((s, e, args[-1]))
+            end = e
+    text, _ = _cut(text, spans)
+    text, _ = _cut(text, _command_spans(text, ["footnotemark"]))
+    return text, [note for _, _, note in spans], []
 
 
 # ------------------------------------------------------------------ plain text
@@ -191,6 +243,7 @@ def clean(text: str) -> str:
 
 def to_plain_text(text: str) -> tuple[str, list, list]:
     """removed: which commands were converted, with counts (to see what pylatexenc handled)."""
+    # Get all Latex commands
     commands = Counter(re.findall(r"\\([a-zA-Z@]+)", text))
     paragraphs, problems = [], []
     for p in re.split(r"\n[ \t]*\n", text):

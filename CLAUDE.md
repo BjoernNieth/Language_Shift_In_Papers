@@ -18,36 +18,57 @@ Kobak et al. 2024), and whether the change tracks each field's LLM use.
 `sample → download → parse → features → analysis`, one script per stage. Each stage reads the previous stage's
 output from disk, is resumable, and skips work already done.
 
-1. **Sample:** stratified 1000 papers per field per year (raised from 500 on 2026-11-24), 2005–2026 (extended from 2018 on 2026-11-24), fields CS, physics, math (each the whole arXiv group).
-   Seed, first and last v1 date, fields and papers per field-year are in `config.toml`; `uv run python -m language_shift.sample`
-   ranks every paper of the fields and years in `data/sample/candidates.csv` (2.7M rows, not committed; drawn fresh at every download start). A paper's rank depends only on
-   the seed and its own field-year, so ranks
-   never change: the download takes candidates in rank order until n LaTeX papers per field-year, so raising n
-   keeps the first n. Every prefix has the subfields (primary categories) in that year's proportions. The
-   download's record of the candidates it tried, with their status, is `sample/papers.csv` (committed).
-2. **Download:** LaTeX sources of **v1 only** (later versions may be LLM-edited). From `export.arxiv.org`, one
+1. **Sample:** stratified 100 usable papers per field per **month** (since 2026-12-03; 84 LaTeX papers from 2026-11-26;
+   before: 1000 per field-year),
+   2005-01 to 2026-10, fields CS, physics, math (each the whole arXiv group). A paper is **dated by its latest
+   version** (the one downloaded), so a 2019 paper revised in 2024 counts as 2024-xx (decided 2026-11-26; 19%
+   of the papers dated 2026 were first submitted earlier).
+   Seed, first and last date, fields and papers per field-month are in `config.toml`; `uv run python -m language_shift.sample`
+   ranks every paper of the fields and months in `data/sample/candidates.csv` (with the version to fetch; not committed; drawn fresh at every download start). A paper's rank depends only on
+   the seed and its own field-month, so ranks
+   never change: the download takes candidates in rank order until n *usable* papers per field-month, so raising n
+   keeps the first n. Every prefix has the subfields (primary categories) in that month's proportions. Early CS
+   months have fewer papers than that (some under 100 candidates). The
+   download's record of the candidates it tried is `sample/papers.csv` (committed): `status` (what the download
+   found), `use` (`yes`, or why not: `pdf_only`, `no_source`, `no_tex`, `error`, `short`, `missing_includes`,
+   `subfiles`, `pdf_wrapper`, `no_main`, `parse_error`; empty = LaTeX not parsed yet) and `use_detail`.
+   **Usable** (2026-12-03) = complete, readable LaTeX source and at least `min_prose_words` = 1,000 words of prose
+   (`config.toml`); any other paper is replaced by the next candidate by rank.
+2. **Download:** LaTeX source of the **latest version** (since 2026-11-26, before v1 only), pinned to the number
+   of versions in the metadata harvest of 2026-10-30, so the sample is reproducible. Folders are `<id>v<n>`; sources
+   already on disk are not fetched again (a paper with one version reuses the old v1 download). The v1-by-year
+   record of the first download is kept in `data/sample/papers_v1_by_year_2026-11-26.csv`. From `export.arxiv.org`, one
    request per second (arXiv's bulk-data guidance; OAI-PMH metadata keeps the API's 3 seconds), a single
-   connection, a descriptive User-Agent without personal data. `uv run python -m language_shift.download` only
-   downloads and unpacks (a LaTeX paper = a .tex file with `\documentclass` and `\begin{document}`, so AMS-TeX and plain TeX
-   are excluded, since 2026-11-24; main file and flattening belong to
-   parsing). It takes the candidates in rank order until n LaTeX papers per field-year and appends each one tried
-   to `sample/papers.csv`; restarts continue from there. Temporary errors retry the same paper with growing
+   connection, a descriptive User-Agent without personal data. `uv run python -m language_shift.download` downloads,
+   unpacks (a LaTeX paper = a .tex file with `\documentclass` and `\begin{document}`, so AMS-TeX and plain TeX
+   are excluded, since 2026-11-24) and parses each LaTeX paper in a pool of 3 worker processes (`--workers`) while
+   it goes on downloading. One walk over the candidates in rank order until n usable papers per field-month: a
+   recorded decision is reused, a downloaded but unparsed paper is parsed without a request to arXiv, anything
+   else is downloaded; a field-month takes its next candidate only while usable + queued < n. Rerunning is always
+   safe; the record is written atomically every 100 results and on exit. Temporary errors retry the same paper with growing
    pauses (15 s up to 10 min, 8 tries, then the run stops; a download that keeps breaking off
    midway is recorded as `error` instead and the run goes on); PDF-only, missing sources and unparsable archives move on to the next candidate.
 3. **Parse:** LaTeX → plain prose (drop math, citations, floats); extract TikZ blocks, math environments and
    `%` comments separately. Keep the parser deterministic and test it on a handful of real sources.
    Steps are listed in `src/language_shift/pipeline.py` (`STEPS`); `uv run python -m language_shift.pipeline <id>v1`
-   prints a per-step trace, writes every intermediate text to `data/trace/<id>/`.
-   `uv run python -m language_shift.parse` parses the first 76 LaTeX papers by rank per field-year
-   (5,016 papers, decided 2026-11-26: enough, and parsing all heats the Mac; `--per-field-year` raises it; resumable): prose (`data/prose/<id>.txt`), comments, TikZ blocks and math per paper, and one row of counts per paper in
-   `data/features/papers.parquet` (body only: `\begin{document}` to `\appendix`; the appendix is never used).
-   `uv run python -m language_shift.tag` turns that into Biber features per window of at least 500 words
-   (`data/features/biber/<id>.parquet`; placeholders counted nowhere; `tag.paper_means()` gives the mean per paper;
-   4 CPU threads by default, about 4 s per paper). pybiber 0.3.1 needs `polars<2`.
-4. **Features:** Biber features on fixed-length prose chunks, TikZ prevalence/counts/style, math macro and
+   prints a per-step trace, writes every intermediate text to `data/trace/<id>/`; `--step <name>` runs one step and `--from <name>` that step and all later ones, each on the saved text of the step before (so hand edits count); `--list` names the steps; in code `run_step`, `run_from`, `load_step`.
+   The download parses (`parse.parse_for_sample`): prose (`data/prose/<id>.txt`, without footnotes since 2026-12-02), comments, TikZ blocks, math and footnotes (`data/footnotes/`) per paper, and one row of counts per paper
+   (body only: `\begin{document}` to `\appendix`; the appendix is never used). A missing `\input`/`\include` file,
+   `\subfile` or a body that only embeds a PDF gives the status `missing_includes`, `subfiles` or `pdf_wrapper`; the
+   last step (`language`, lingua on the first 1,000 words; none decided under 100) gives `not_english`; an
+   unused paper keeps its counts row but no output files. `uv run python -m language_shift.parse` writes
+   `data/features/papers.parquet` for the sample (`parse.sample_papers()`, `use = yes`); with ids it re-parses
+   those papers. `tag` takes `sample_papers()`.
+   `uv run python -m language_shift.tag` turns that into one row per paper (whole paper, no windows since
+   2026-12-03): `n_words` and the 67 Biber features (placeholders counted nowhere; `f_43` = MATTR over 100 words)
+   in `data/features/biber/<id>.parquet` (4 CPU threads by default; on Alex `scripts/tag.slurm`). pybiber 0.3.1
+   needs `polars<2`. Feature sources are separate modules joined on the paper by `features.combined()`
+   (`biber`; `prose`: `inline_math`, `display_math`, `cite`, `ref` per 1,000 prose words from the counts rows);
+   a new tagger is one more entry in `features.SOURCES`.
+4. **Features:** Biber features per paper, TikZ prevalence/counts/style, math macro and
    environment counts per 1k tokens. Biber code from the EMNLP 2026 paper:
    `github.com/BjoernNieth/Register_Aware_LLMs` (`scripts/02_get_biber_features.py`, `scripts/01_prepare_data.py`
-   for the windows; here at least 500 real words, see the research plan, 2026-11-25). It used `pybiber==0.2.0` + spaCy `en_core_web_trf`, re-creating `CorpusProcessor`
+   for the windows; here whole papers, see the research plan, 2026-12-03). It used `pybiber==0.2.0` + spaCy `en_core_web_trf`, re-creating `CorpusProcessor`
    per batch to avoid an inflated `f_23_wh_clause`. This study uses the newest pybiber (0.3.1+); numbers need
    not match the EMNLP paper (0.3.1 changed `f_13` and the default of `f_19`). Keep the `f_23` sanity check.
 5. **Analysis:** MMD between years and against the pre-2022 reference, normalised by a permutation chance

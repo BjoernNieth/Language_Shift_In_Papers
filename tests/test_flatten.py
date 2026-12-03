@@ -157,3 +157,14 @@ def test_a_macro_in_the_include_path_is_expanded(tmp_path):
         "\\newcommand{\\folder}{./s}\n\\begin{document}\n\\input{\\folder/intro}\n\\end{document}\n")
     text, missing = flatten(tmp_path, Path("main.tex"))
     assert "INTRO" in text and missing == []
+
+
+def test_include_with_tex_extension_is_inlined(tmp_path):
+    # LaTeX accepts \include{x.tex}; latexpand would look for x.tex.tex
+    (tmp_path / "s").mkdir()
+    (tmp_path / "intro.tex").write_text("INTRO\n")
+    (tmp_path / "s" / "method.tex").write_text("METHOD\n")
+    (tmp_path / "main.tex").write_text(
+        "\\begin{document}\n\\include{intro.tex}\n\\include { s/method.tex }\n\\end{document}\n")
+    text, missing = flatten(tmp_path, Path("main.tex"))
+    assert "INTRO" in text and "METHOD" in text and missing == []

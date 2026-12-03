@@ -1,8 +1,13 @@
-seed = 0b01000010_01001100_01000101_01010011_01010011_01000101_01000100
-v1_from = "2005-01-01"          # first and last v1 date, both included
-v1_until = "2026-10-31"         # 2026 ends with October (the harvest ends there)
-papers_per_field_year = 1000     # LaTeX papers per field and year: the download goes down the ranked
-                                # candidates (PDF-only ones are skipped) until it has this many
+seed = 18661209097323844
+# Papers are dated by their LATEST version, which is what the download takes (decided 2026-11-26;
+# the version is pinned to the number of versions in the metadata harvest of 2026-10-30).
+date_from = "2005-01-01"        # first and last date of the latest version, both included
+date_until = "2026-10-31"       # 2026 ends with October (the harvest ends there)
+papers_per_field_month = 100     # usable papers per field and month (12 x 100 = 1,200 a year): the download goes
+                                # down the ranked candidates, parses each LaTeX paper, and skips those it cannot
+                                # use (PDF only, incomplete source, too short) until it has this many
+min_prose_words = 1000          # a paper is used only with at least this many words of prose (placeholders not
+                                # counted; decided 2026-12-03: the Biber features are rates per 1,000 words)
 
 # Fields are whole arXiv groups, by a paper's *primary* category (cross-lists don't count).
 # All of cs, physics and math (decided 2026-11-24; physics as in Liang et al. 2024's estimate).
